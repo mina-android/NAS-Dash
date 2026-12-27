@@ -1,58 +1,77 @@
-class ApiEndpoints {
-  ApiEndpoints._();
+/// TrueNAS SCALE 25.10.8 JSON-RPC 2.0 WebSocket constants.
+///
+/// All API traffic MUST run over encrypted WebSockets (`wss://<host>/api/current`).
+/// Deprecated REST `/api/v2.0/*` paths are intentionally removed.
+///
+/// Note on unsupported methods in TrueNAS 25.10.8:
+/// - `disk.smart*`, `smart.*`, `app.stat*`, and `app.log*` do not exist.
+/// - Storage operations in NAS Dash are strictly read-only.
+class TruenasRpcMethods {
+  TruenasRpcMethods._();
 
-  // Core & System
-  static const String systemInfo = '/api/v2.0/system/info';
-  static const String systemGeneral = '/api/v2.0/system/general';
-  static const String systemReboot = '/api/v2.0/system/reboot';
-  static const String systemShutdown = '/api/v2.0/system/shutdown';
-  static const String bootState = '/api/v2.0/boot/get_state';
-  static const String deviceInfo = '/api/v2.0/device/get_info';
+  /// Encrypted JSON-RPC 2.0 WebSocket endpoint path (`wss://<host>/api/current`).
+  static const String wsApiPath = '/api/current';
 
-  // Telemetry & Reporting
-  static const String reportingNetdata = '/api/v2.0/reporting/netdata_get_data';
-  static const String reportingGraphs = '/api/v2.0/reporting/graphs';
+  /// Valid Netdata reporting graph names on TrueNAS 25.10.8.
+  /// (`zfs_arc_size` and `swap` are intentionally excluded.)
+  static const List<String> validNetdataGraphs = [
+    'cpu',
+    'cputemp',
+    'memory',
+    'arcsize',
+  ];
 
-  // Storage, Disks & Snapshots
-  static const String pool = '/api/v2.0/pool';
-  static const String poolDataset = '/api/v2.0/pool/dataset';
-  static const String poolSnapshot = '/api/v2.0/pool/snapshot';
-  static const String poolSnapshotTask = '/api/v2.0/pool/snapshottask';
-  static const String poolScrub = '/api/v2.0/pool/scrub';
-  static const String disk = '/api/v2.0/disk';
-  static const String diskTemperatures = '/api/v2.0/disk/temperatures';
+  // System & Auth
+  static const String systemInfo = 'system.info';
+  static const String systemReady = 'system.ready';
+  static const String systemReboot = 'system.reboot';
+  static const String systemShutdown = 'system.shutdown';
+  static const String authLoginWithApiKey = 'auth.login_with_api_key';
+  static const String authLogin = 'auth.login';
+  static const String authMe = 'auth.me';
+  static const String authSessions = 'auth.sessions';
+  static const String corePing = 'core.ping';
+  static const String coreGetJobs = 'core.get_jobs';
+  static const String coreSubscribe = 'core.subscribe';
+  static const String coreUnsubscribe = 'core.unsubscribe';
+  static const String updateStatus = 'update.status';
+  static const String updateAvailableVersions = 'update.available_versions';
+  static const String auditQuery = 'audit.query';
+
+  // Telemetry, Device & Network
+  static const String reportingRealtime = 'reporting.realtime';
+  static const String reportingNetdataGetData = 'reporting.netdata_get_data';
+  static const String deviceGetInfo = 'device.get_info';
+  static const String interfaceQuery = 'interface.query';
+
+  // Alerts
+  static const String alertList = 'alert.list';
+  static const String alertDismiss = 'alert.dismiss';
+  static const String alertRestore = 'alert.restore';
+
+  // Storage (STRICTLY READ-ONLY)
+  static const String poolQuery = 'pool.query';
+  static const String poolDatasetQuery = 'pool.dataset.query';
+  static const String poolSnapshotQuery = 'pool.snapshot.query';
+  static const String diskQuery = 'disk.query';
+  static const String diskTemperatures = 'disk.temperatures';
+  static const String bootGetState = 'boot.get_state';
+  static const String upsConfig = 'ups.config';
 
   // Apps
-  static const String app = '/api/v2.0/app';
-  static const String appStart = '/api/v2.0/app/start';
-  static const String appStop = '/api/v2.0/app/stop';
-  static const String appUpgrade = '/api/v2.0/app/upgrade';
-  static const String appUpgradeSummary = '/api/v2.0/app/upgrade_summary';
-  static const String dockerStatus = '/api/v2.0/docker/status';
+  static const String appQuery = 'app.query';
+  static const String appUpgradeSummary = 'app.upgrade_summary';
+  static const String appStart = 'app.start';
+  static const String appStop = 'app.stop';
+  static const String appRestart = 'app.restart';
+  static const String appUpgrade = 'app.upgrade';
 
-  // Filesystem & ACL
-  static const String filesystemStat = '/api/v2.0/filesystem/stat';
-  static const String filesystemStatFs = '/api/v2.0/filesystem/statfs';
-  static const String filesystemListDir = '/api/v2.0/filesystem/listdir';
-  static const String filesystemGetAcl = '/api/v2.0/filesystem/getacl';
-  static const String filesystemSetAcl = '/api/v2.0/filesystem/setacl';
-  static const String filesystemChown = '/api/v2.0/filesystem/chown';
-  static const String filesystemAclTemplates = '/api/v2.0/filesystem/acltemplate/by_path';
-
-  // System Management
-  static const String alertList = '/api/v2.0/alert/list';
-  static const String alertDismiss = '/api/v2.0/alert/dismiss';
-  static const String alertRestore = '/api/v2.0/alert/restore';
-  static const String sharingSmb = '/api/v2.0/sharing/smb';
-  static const String sharingNfs = '/api/v2.0/sharing/nfs';
-  static const String service = '/api/v2.0/service';
-  static const String coreJobs = '/api/v2.0/core/get_jobs';
-  static const String coreJobAbort = '/api/v2.0/core/job_abort';
-  static const String audit = '/api/v2.0/audit';
-  static const String updateCheck = '/api/v2.0/update/check_available';
-  static const String sensor = '/api/v2.0/sensor';
-  static const String coreSessions = '/api/v2.0/core/sessions';
-  static const String users = '/api/v2.0/user';
-  static const String groups = '/api/v2.0/group';
-  static const String networkInterface = '/api/v2.0/interface';
+  // Shares, Services & Users
+  static const String sharingSmbQuery = 'sharing.smb.query';
+  static const String filesystemGetAcl = 'filesystem.getacl';
+  static const String serviceQuery = 'service.query';
+  static const String userQuery = 'user.query';
 }
+
+/// Alias kept for searchability across legacy `ApiEndpoints.*` references.
+typedef ApiEndpoints = TruenasRpcMethods;

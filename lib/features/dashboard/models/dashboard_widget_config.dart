@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 enum DashboardWidgetType {
   systemSummary,
   cpuUsage,
@@ -18,6 +20,7 @@ enum WidgetCardSize {
   expanded,
 }
 
+@immutable
 class DashboardWidgetConfig {
   final DashboardWidgetType type;
   final bool isVisible;
@@ -25,7 +28,7 @@ class DashboardWidgetConfig {
   final WidgetCardSize size;
   final bool isCollapsed;
 
-  DashboardWidgetConfig({
+  const DashboardWidgetConfig({
     required this.type,
     required this.isVisible,
     required this.order,
@@ -38,9 +41,9 @@ class DashboardWidgetConfig {
       case DashboardWidgetType.systemSummary:
         return 'System & Host Summary';
       case DashboardWidgetType.cpuUsage:
-        return 'CPU Usage & Cores';
+        return 'CPU Load';
       case DashboardWidgetType.cpuTemp:
-        return 'CPU Temperatures';
+        return 'CPU Thermals';
       case DashboardWidgetType.gpuStatus:
         return 'GPU Hardware & State';
       case DashboardWidgetType.memoryArc:
@@ -88,12 +91,20 @@ class DashboardWidgetConfig {
   }
 
   factory DashboardWidgetConfig.fromMap(Map<String, dynamic> map) {
+    final rawType = (map['type'] as num?)?.toInt() ?? 0;
+    final clampedType =
+        rawType.clamp(0, DashboardWidgetType.values.length - 1);
+
+    final rawSize = (map['size'] as num?)?.toInt() ?? WidgetCardSize.expanded.index;
+    final clampedSize = rawSize.clamp(0, WidgetCardSize.values.length - 1);
+
     return DashboardWidgetConfig(
-      type: DashboardWidgetType.values[map['type'] ?? 0],
-      isVisible: map['isVisible'] ?? true,
-      order: map['order'] ?? 0,
-      size: WidgetCardSize.values[map['size'] ?? 1],
-      isCollapsed: map['isCollapsed'] ?? false,
+      type: DashboardWidgetType.values[clampedType],
+      isVisible: map['isVisible'] is bool ? map['isVisible'] as bool : true,
+      order: (map['order'] as num?)?.toInt() ?? 0,
+      size: WidgetCardSize.values[clampedSize],
+      isCollapsed:
+          map['isCollapsed'] is bool ? map['isCollapsed'] as bool : false,
     );
   }
 }

@@ -1,6 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../../core/theme/app_colors.dart';
-import '../../../../core/widgets/glass_card.dart';
+import '../../../../core/utils/format_utils.dart';
+import '../../../storage/models/storage_models.dart';
 
 class StoragePoolsSummaryWidget extends StatelessWidget {
   final List<Map<String, dynamic>> pools;
@@ -14,208 +15,210 @@ class StoragePoolsSummaryWidget extends StatelessWidget {
     this.isCompact = false,
   });
 
-  String _formatBytes(num bytes) {
-    if (bytes >= 1099511627776) {
-      return '${(bytes / 1099511627776).toStringAsFixed(1)} TiB';
-    } else if (bytes >= 1073741824) {
-      return '${(bytes / 1073741824).toStringAsFixed(1)} GiB';
-    } else if (bytes >= 1048576) {
-      return '${(bytes / 1048576).toStringAsFixed(0)} MiB';
-    }
-    return '$bytes B';
-  }
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
+    final colorScheme = Theme.of(context).colorScheme;
     if (pools.isEmpty && bootState == null) return const SizedBox.shrink();
 
-    return GlassCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.pie_chart_outline_rounded, color: colorScheme.primary, size: 20),
-              const SizedBox(width: 8),
-              Text(
-                'ZFS Storage Pools & Boot Drive',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: colorScheme.onSurface,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          ...pools.map((p) {
-            final name = p['name'] as String? ?? 'pool';
-            final status = p['status'] as String? ?? 'ONLINE';
-            final healthy = p['healthy'] as bool? ?? true;
-            final size = (p['size'] as num?) ?? 1;
-            final allocated = (p['allocated'] as num?) ?? 0;
+    final displayPools =
+        isCompact && pools.length > 2 ? pools.sublist(0, 2) : pools;
+    final hiddenPools = pools.length - displayPools.length;
 
-            // Parse RAID & disk count
-            final topology = p['topology'] as Map<String, dynamic>?;
-            final dataVdevs = (topology?['data'] as List?) ?? [];
-            String raidType = 'STRIPE';
-            int diskCount = 1;
-            if (dataVdevs.isNotEmpty) {
-              final first = dataVdevs.first as Map<String, dynamic>;
-              final type = (first['type'] as String? ?? 'DISK').toUpperCase();
-              if (type.contains('RAIDZ3')) {
-                raidType = 'RAIDZ3';
-              } else if (type.contains('RAIDZ2')) {
-                raidType = 'RAIDZ2';
-              } else if (type.contains('RAIDZ') || type.contains('RAIDZ1')) {
-                raidType = 'RAIDZ1';
-              } else if (type.contains('MIRROR')) {
-                raidType = 'MIRROR';
-              }
-              final children = (first['children'] as List?) ?? [];
-              diskCount = children.isNotEmpty ? children.length : dataVdevs.length;
-            }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ...displayPools.asMap().entries.map((entry) {
+          final rawPool = entry.value;
+          final parsed = ZfsPool.fromJson(rawPool);
+          final usableSize = (rawPool['usableSize'] as num?)?.toInt() ??
+              parsed.usableSize;
+          final usableAllocated =
+              (rawPool['usableAllocated'] as num?)?.toInt() ??
+                  parsed.usableAllocated;
 
-            num usableSize = size;
-            if (raidType == 'RAIDZ1' && diskCount >= 3) {
-              usableSize = (size * (diskCount - 1) / diskCount);
-            } else if (raidType == 'RAIDZ2' && diskCount >= 4) {
-              usableSize = (size * (diskCount - 2) / diskCount);
-            } else if (raidType == 'RAIDZ3' && diskCount >= 5) {
-              usableSize = (size * (diskCount - 3) / diskCount);
-            } else if (raidType == 'MIRROR') {
-              usableSize = size / diskCount;
-            }
+          final ratio = usableSize > 0
+              ? (usableAllocated / usableSize).clamp(0.0, 1.0)
+              : 0.0;
+          final pctText = FormatUtils.formatPercent(ratio * 100.0, decimals: 1);
+          final statusColor = parsed.healthy && parsed.status.toUpperCase() == 'ONLINE'
+              ? AppColors.healthy
+              : (parsed.status.toUpperCase() == 'DEGRADED'
+                  ? AppColors.warning
+                  : AppColors.critical);
+          final barColor = ratio >= 0.85
+              ? AppColors.critical
+              : (ratio >= 0.70 ? AppColors.warning : colorScheme.primary);
 
-            final ratio = usableSize > 0 ? (allocated / usableSize).clamp(0.0, 1.0) : 0.0;
-            final pct = (ratio * 100).toStringAsFixed(1);
-
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 10.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            name,
-                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: colorScheme.onSurface),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                            decoration: BoxDecoration(
-                              color: colorScheme.primary.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              '$raidType • $diskCount ${diskCount == 1 ? "Disk" : "Disks"}',
-                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: colorScheme.primary),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                            decoration: BoxDecoration(
-                              color: healthy
-                                  ? AppColors.healthy.withValues(alpha: 0.15)
-                                  : AppColors.critical.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              status,
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: healthy ? AppColors.healthy : AppColors.critical,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Text(
-                        '${_formatBytes(allocated)} / ${_formatBytes(usableSize)} ($pct%)',
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: colorScheme.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: ratio,
-                      backgroundColor: colorScheme.surfaceContainerHighest,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        ratio > 0.85
-                            ? AppColors.critical
-                            : (ratio > 0.70 ? AppColors.warning : colorScheme.primary),
-                      ),
-                      minHeight: 6,
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }),
-
-          // Boot Pool Telemetry (Item 13)
-          if (bootState != null && !isCompact) ...[
-            const SizedBox(height: 6),
-            const Divider(),
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: entry.key == displayPools.length - 1 ? 0 : 12,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    Icon(Icons.system_update_alt_rounded, color: colorScheme.primary, size: 16),
+                    Flexible(
+                      child: Text(
+                        parsed.name.isNotEmpty ? parsed.name : 'pool',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
                     const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        parsed.status.toUpperCase(),
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: statusColor,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
                     Text(
-                      'Boot Pool (TrueNAS OS)',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: colorScheme.onSurface),
+                      pctText,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: barColor,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ],
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: (bootState?['status'] as String? ?? 'ONLINE').contains('ONLINE')
-                        ? AppColors.healthy.withValues(alpha: 0.15)
-                        : AppColors.warning.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    bootState?['status'] as String? ?? 'ONLINE',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      color: (bootState?['status'] as String? ?? 'ONLINE').contains('ONLINE')
-                          ? AppColors.healthy
-                          : AppColors.warning,
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      parsed.topologySummary,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
                     ),
+                    Text(
+                      '${FormatUtils.formatBytes(usableAllocated)} / ${FormatUtils.formatBytes(usableSize)}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(5),
+                  child: LinearProgressIndicator(
+                    value: ratio,
+                    backgroundColor: colorScheme.surfaceContainerHighest,
+                    valueColor: AlwaysStoppedAnimation<Color>(barColor),
+                    minHeight: 6,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Filesystem: ${bootState?['name'] ?? "boot-pool"} • Scrub: ${bootState?['scan']?['state'] ?? "FINISHED"}',
-                    style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
+          );
+        }),
+        if (hiddenPools > 0) ...[
+          const SizedBox(height: 8),
+          Text(
+            '+$hiddenPools more pool${hiddenPools == 1 ? '' : 's'} — tap to view all',
+            style: TextStyle(
+              fontSize: 11.5,
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+        if (bootState != null && !isCompact) ...[
+          const SizedBox(height: 12),
+          const Divider(height: 1),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Icon(
+                Icons.system_update_alt_rounded,
+                color: colorScheme.onSurfaceVariant,
+                size: 16,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Boot Pool (${bootState?['name'] ?? 'boot-pool'})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurface,
                   ),
                 ),
-              ],
+              ),
+              const SizedBox(width: 8),
+              _BootStatusBadge(
+                status: bootState?['status']?.toString() ?? 'UNKNOWN',
+              ),
+            ],
+          ),
+          if (bootState?['scan'] is Map) ...[
+            const SizedBox(height: 3),
+            Text(
+              'Scrub: ${(bootState!['scan'] as Map)['state']?.toString() ?? FormatUtils.placeholder}',
+              style: TextStyle(
+                fontSize: 11,
+                color: colorScheme.onSurfaceVariant,
+              ),
             ),
           ],
         ],
+      ],
+    );
+  }
+}
+
+class _BootStatusBadge extends StatelessWidget {
+  final String status;
+
+  const _BootStatusBadge({required this.status});
+
+  @override
+  Widget build(BuildContext context) {
+    final upper = status.toUpperCase();
+    final isOnline = upper.contains('ONLINE');
+    final color = isOnline ? AppColors.healthy : AppColors.warning;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        upper,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
       ),
     );
   }

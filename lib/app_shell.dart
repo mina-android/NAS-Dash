@@ -1,9 +1,11 @@
 import 'dart:ui';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'core/network/truenas_rpc_client.dart';
 import 'core/providers/aod_mode_provider.dart';
 import 'core/providers/landscape_mode_provider.dart';
+import 'core/providers/navigation_provider.dart';
 import 'core/providers/server_connection_provider.dart';
 import 'core/services/notification_service.dart';
 import 'core/theme/app_colors.dart';
@@ -18,8 +20,6 @@ import 'features/dashboard/providers/telemetry_provider.dart';
 import 'features/settings/presentation/settings_screen.dart';
 import 'features/storage/presentation/storage_screen.dart';
 
-final selectedNavigationIndexProvider = StateProvider<int>((ref) => 0);
-
 class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key});
 
@@ -28,12 +28,17 @@ class AppShell extends ConsumerStatefulWidget {
 }
 
 class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver {
+  (bool, bool, bool)? _lastAodEligibility;
+  bool? _lastDeviceTelemetryActive;
+  bool _isForeground = true;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Safely request notification permission after the Android Activity has mounted
+    // Safely request notification permission after the Android Activity has mounted.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       NotificationService.instance.requestPermissions();
     });
   }
@@ -44,13 +49,37 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     super.dispose();
   }
 
+  bool _isCurrentOrientationLandscape() {
+    final isLocked = ref.read(landscapeModeProvider);
+    if (isLocked) return true;
+    if (!mounted) return false;
+    return MediaQuery.orientationOf(context) == Orientation.landscape;
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      ref.read(serverConnectionProvider.notifier).onAppResumed();
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
-      ref.read(aodModeProvider.notifier).onAppPaused();
+    if (!mounted) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        _isForeground = true;
+        ref.read(aodModeProvider.notifier).onAppResumed();
+        ref.read(serverConnectionProvider.notifier).onAppResumed();
+        ref.read(truenasRpcClientProvider)?.setPaused(false);
+        ref.read(telemetryProvider.notifier).setPaused(false);
+        final active = _isCurrentOrientationLandscape();
+        _lastDeviceTelemetryActive = active;
+        ref.read(deviceTelemetryProvider.notifier).setActive(active);
+      case AppLifecycleState.paused:
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        _isForeground = false;
+        ref.read(aodModeProvider.notifier).onAppPaused();
+        ref.read(truenasRpcClientProvider)?.setPaused(true);
+        ref.read(telemetryProvider.notifier).setPaused(true);
+        ref.read(serverConnectionProvider.notifier).onAppPaused();
+        _lastDeviceTelemetryActive = false;
+        ref.read(deviceTelemetryProvider.notifier).setActive(false);
     }
   }
 
@@ -59,6 +88,9 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     required bool isDashboardTab,
     required bool isServerOnline,
   }) {
+    final next = (isLandscape, isDashboardTab, isServerOnline);
+    if (_lastAodEligibility == next) return;
+    _lastAodEligibility = next;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ref.read(aodModeProvider.notifier).updateEligibility(
@@ -69,6 +101,15 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     });
   }
 
+  void _syncDeviceTelemetryActive(bool active) {
+    if (_lastDeviceTelemetryActive == active) return;
+    _lastDeviceTelemetryActive = active;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(deviceTelemetryProvider.notifier).setActive(active);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final activeServer = ref.watch(activeServerProvider);
@@ -76,10 +117,12 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     final connState = ref.watch(serverConnectionProvider);
     final aodState = ref.watch(aodModeProvider);
     final isLandscapeLocked = ref.watch(landscapeModeProvider);
-    final isLandscape =
-        isLandscapeLocked || MediaQuery.of(context).orientation == Orientation.landscape;
+    final isLandscape = isLandscapeLocked ||
+        MediaQuery.orientationOf(context) == Orientation.landscape;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+
+    _syncDeviceTelemetryActive(isLandscape && _isForeground);
 
     // If still loading secure storage, show splash loader
     if (authState.isLoading) {
@@ -121,7 +164,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
       return const ServerStatusScreen();
     }
 
-    final currentIndex = ref.watch(selectedNavigationIndexProvider);
+    final currentIndex = ref.watch(appTabIndexProvider);
     _syncAodEligibility(
       isLandscape: isLandscape,
       isDashboardTab: currentIndex == 0,
@@ -130,7 +173,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     final activeAlertCount = ref.watch(
       telemetryProvider.select(
         (asyncTel) =>
-            asyncTel.valueOrNull?.alerts
+            asyncTel.value?.alerts
                 .where((a) => a['dismissed'] != true)
                 .length ??
             0,
@@ -139,10 +182,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     final appUpdateCount = ref.watch(
       appsProvider.select(
         (asyncApps) =>
-            asyncApps.valueOrNull
-                ?.where((a) => a.upgradeAvailable)
-                .length ??
-            0,
+            asyncApps.value?.where((a) => a.upgradeAvailable).length ?? 0,
       ),
     );
 
@@ -183,7 +223,7 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
     void selectTab(int index) {
       if (index == currentIndex) return;
       HapticFeedback.selectionClick();
-      ref.read(selectedNavigationIndexProvider.notifier).state = index;
+      ref.read(appTabIndexProvider.notifier).state = index;
     }
 
     final Widget mainShell = isLandscape
@@ -196,13 +236,16 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
                     child: Container(
                       decoration: BoxDecoration(
                         color: isDark
-                            ? theme.colorScheme.surfaceContainerLow.withValues(alpha: 0.78)
-                            : theme.colorScheme.surfaceContainerLowest.withValues(alpha: 0.88),
+                            ? theme.colorScheme.surfaceContainerLow
+                                .withValues(alpha: 0.78)
+                            : theme.colorScheme.surfaceContainerLowest
+                                .withValues(alpha: 0.88),
                         border: Border(
                           right: BorderSide(
                             color: isDark
                                 ? Colors.white.withValues(alpha: 0.08)
-                                : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+                                : theme.colorScheme.outlineVariant
+                                    .withValues(alpha: 0.35),
                             width: 1.0,
                           ),
                         ),
@@ -219,9 +262,13 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
                   ),
                 ),
                 Expanded(
-                  child: _FadeIndexedStack(
-                    index: currentIndex,
-                    children: screens,
+                  child: SafeArea(
+                    left: false,
+                    top: false,
+                    child: _FadeIndexedStack(
+                      index: currentIndex,
+                      children: screens,
+                    ),
                   ),
                 ),
               ],
@@ -239,13 +286,16 @@ class _AppShellState extends ConsumerState<AppShell> with WidgetsBindingObserver
                 child: Container(
                   decoration: BoxDecoration(
                     color: isDark
-                        ? theme.colorScheme.surfaceContainerLow.withValues(alpha: 0.75)
-                        : theme.colorScheme.surfaceContainerLowest.withValues(alpha: 0.85),
+                        ? theme.colorScheme.surfaceContainerLow
+                            .withValues(alpha: 0.75)
+                        : theme.colorScheme.surfaceContainerLowest
+                            .withValues(alpha: 0.85),
                     border: Border(
                       top: BorderSide(
                         color: isDark
                             ? Colors.white.withValues(alpha: 0.08)
-                            : theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+                            : theme.colorScheme.outlineVariant
+                                .withValues(alpha: 0.35),
                         width: 1.0,
                       ),
                     ),

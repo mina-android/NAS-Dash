@@ -1,38 +1,86 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:dio/dio.dart';
-import 'package:dio/io.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/constants/api_endpoints.dart';
+import '../../../core/network/rpc_error_utils.dart';
+import '../../../core/network/truenas_rpc_client.dart';
+import '../../../core/network/truenas_tls_factory.dart';
 import '../../../core/services/wake_on_lan_service.dart';
 import '../models/server_profile.dart';
 
-const String _kActiveServerIdKey = 'nas_dash_active_server_id';
-const String _kServerProfilesKey = 'nas_dash_server_profiles_v1';
+/// Shared `SharedPreferences` key for the active server profile ID.
+const String kActiveServerIdPrefKey = 'nas_dash_active_server_id';
+
+/// Shared `FlutterSecureStorage` key for the JSON-encoded server profiles list.
+const String kServerProfilesStorageKey = 'nas_dash_server_profiles_v1';
+
+/// Categorized result codes returned by [AuthNotifier.testConnection].
+enum ConnectionTestErrorCode {
+  none,
+  insecureUrl,
+  certMismatch,
+  tlsHandshake,
+  authFailed,
+  networkUnreachable,
+  timeout,
+  rpcError,
+  unknown,
+}
+
+/// Structured result of testing a TrueNAS SCALE WebSocket connection.
+@immutable
+class ConnectionTestResult {
+  final bool ok;
+  final ConnectionTestErrorCode errorCode;
+  final String? message;
+  final String? serverVersion;
+  final String? hostname;
+  final String? observedCertSha256;
+  final String? expectedCertSha256;
+
+  const ConnectionTestResult({
+    required this.ok,
+    this.errorCode = ConnectionTestErrorCode.none,
+    this.message,
+    this.serverVersion,
+    this.hostname,
+    this.observedCertSha256,
+    this.expectedCertSha256,
+  });
+}
 
 final secureStorageProvider = Provider<FlutterSecureStorage>((ref) {
-  return const FlutterSecureStorage(
-    aOptions: AndroidOptions(
-      encryptedSharedPreferences: true,
-      resetOnError: true,
-    ),
-  );
+  return kSecureStorage;
 });
 
-final authStateProvider = StateNotifierProvider<AuthNotifier, AsyncValue<List<ServerProfile>>>((ref) {
+final authStateProvider =
+    StateNotifierProvider<AuthNotifier, AsyncValue<List<ServerProfile>>>((ref) {
   final secureStorage = ref.watch(secureStorageProvider);
   return AuthNotifier(secureStorage, ref);
 });
 
+/// Alias for [authStateProvider] so callers using either name share the exact
+/// same provider instance.
+final authProvider = authStateProvider;
+
 final activeServerIdProvider = StateProvider<String?>((ref) => null);
 
+final activeRouteProvider = StateProvider<ActiveRoute>((ref) => ActiveRoute.lan);
+
 final activeServerProvider = Provider<ServerProfile?>((ref) {
-  final servers = ref.watch(authStateProvider).valueOrNull ?? [];
+  final servers = ref.watch(authStateProvider).value ?? [];
   if (servers.isEmpty) return null;
   final activeId = ref.watch(activeServerIdProvider);
   if (activeId != null) {
-    return servers.firstWhere((s) => s.id == activeId, orElse: () => servers.first);
+    return servers.firstWhere(
+      (s) => s.id == activeId,
+      orElse: () => servers.first,
+    );
   }
   return servers.first;
 });
@@ -41,82 +89,202 @@ class AuthNotifier extends StateNotifier<AsyncValue<List<ServerProfile>>> {
   final FlutterSecureStorage _secureStorage;
   final Ref _ref;
 
-  AuthNotifier(this._secureStorage, this._ref) : super(const AsyncValue.loading()) {
+  AuthNotifier(this._secureStorage, this._ref)
+      : super(const AsyncValue.loading()) {
     loadProfiles();
   }
 
   Future<void> loadProfiles() async {
     try {
       final raw = await _secureStorage
-          .read(key: _kServerProfilesKey)
+          .read(key: kServerProfilesStorageKey)
           .timeout(const Duration(seconds: 4), onTimeout: () => null);
+      if (!mounted) return;
+
       if (raw != null && raw.isNotEmpty) {
-        final List<dynamic> decoded = json.decode(raw);
-        final profiles = decoded.map((m) => ServerProfile.fromMap(m as Map<String, dynamic>)).toList();
+        final List<dynamic> decoded = json.decode(raw) as List<dynamic>;
+        final profiles = decoded
+            .whereType<Map>()
+            .map((m) => ServerProfile.fromMap(Map<String, dynamic>.from(m)))
+            .toList();
         state = AsyncValue.data(profiles);
 
         final prefs = await SharedPreferences.getInstance();
-        final activeId = prefs.getString(_kActiveServerIdKey);
-        if (activeId != null && profiles.any((p) => p.id == activeId)) {
-          _ref.read(activeServerIdProvider.notifier).state = activeId;
-        } else if (profiles.isNotEmpty) {
-          await prefs.setString(_kActiveServerIdKey, profiles.first.id);
-          _ref.read(activeServerIdProvider.notifier).state = profiles.first.id;
+        if (!mounted) return;
+        final savedId = prefs.getString(kActiveServerIdPrefKey);
+        ServerProfile? selected;
+        if (savedId != null) {
+          for (final p in profiles) {
+            if (p.id == savedId) {
+              selected = p;
+              break;
+            }
+          }
+        }
+        if (selected == null && profiles.isNotEmpty) {
+          selected = profiles.first;
+          await prefs.setString(kActiveServerIdPrefKey, selected.id);
+        }
+        if (!mounted) return;
+        if (selected != null) {
+          _ref.read(activeServerIdProvider.notifier).state = selected.id;
+          _ref.read(activeRouteProvider.notifier).state = selected.activeRoute;
         }
       } else {
-        // No pre-seeded profile: user must go through Onboarding
+        // No pre-seeded profile: user must go through Onboarding.
         state = const AsyncValue.data([]);
       }
     } catch (e, st) {
+      if (!mounted) return;
       state = AsyncValue.error(e, st);
     }
   }
 
   Future<void> setActiveServer(String id) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kActiveServerIdKey, id);
+    await prefs.setString(kActiveServerIdPrefKey, id);
+    if (!mounted) return;
     _ref.read(activeServerIdProvider.notifier).state = id;
+
+    final profiles = state.value ?? [];
+    for (final p in profiles) {
+      if (p.id == id) {
+        _ref.read(activeRouteProvider.notifier).state = p.activeRoute;
+        break;
+      }
+    }
   }
 
-  Future<bool> testConnection(ServerProfile profile) async {
+  /// Tests connectivity and authentication over `wss://<host>[:port]/api/current`
+  /// using a one-shot [TruenasRpcClient], returning structured diagnostics and
+  /// the observed TLS certificate SHA-256 fingerprint.
+  Future<ConnectionTestResult> testConnection(
+    ServerProfile profile, {
+    ActiveRoute? route,
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final targetRoute = route ?? profile.activeRoute;
+    final rawHost = profile.hostForRoute(targetRoute);
+    if (rawHost.isEmpty) {
+      return const ConnectionTestResult(
+        ok: false,
+        errorCode: ConnectionTestErrorCode.networkUnreachable,
+        message: 'Server host is empty.',
+      );
+    }
+
+    String? observedFingerprint;
+    TlsCertMismatchException? mismatch;
+
     try {
-      final dio = Dio(
-        BaseOptions(
-          connectTimeout: const Duration(seconds: 8),
-          receiveTimeout: const Duration(seconds: 8),
+      final info = await TruenasRpcClient.withOneShot<dynamic>(
+        profile,
+        targetRoute,
+        (client) => client.invoke(
+          TruenasRpcMethods.systemInfo,
+          timeout: timeout,
         ),
+        timeout: timeout,
+        onCertObserved: (fp) => observedFingerprint = fp,
+        onCertMismatch: (err) => mismatch = err,
       );
-      dio.httpClientAdapter = IOHttpClientAdapter(
-        createHttpClient: () {
-          final client = HttpClient();
-          if (profile.allowSelfSigned) {
-            client.badCertificateCallback = (cert, host, port) => true;
-          }
-          return client;
-        },
-      );
-      final headers = <String, String>{};
-      if (profile.authType == AuthType.apiKey && profile.apiKey?.isNotEmpty == true) {
-        headers['Authorization'] = 'Bearer ${profile.apiKey}';
-      } else if (profile.username != null && profile.password != null) {
-        final basic = base64Encode(utf8.encode('${profile.username}:${profile.password}'));
-        headers['Authorization'] = 'Basic $basic';
+
+      String? version;
+      String? hostname;
+      if (info is Map) {
+        version = info['version']?.toString();
+        hostname = info['hostname']?.toString();
       }
-      final url = '${profile.normalizedHttpUrl}/api/v2.0/system/info';
-      final res = await dio.get(url, options: Options(headers: headers));
-      return res.statusCode == 200;
-    } catch (_) {
-      return false;
+
+      return ConnectionTestResult(
+        ok: true,
+        errorCode: ConnectionTestErrorCode.none,
+        message: version != null
+            ? 'Connected to TrueNAS $version'
+            : 'Connected to TrueNAS',
+        serverVersion: version,
+        hostname: hostname,
+        observedCertSha256: observedFingerprint,
+        expectedCertSha256: profile.pinnedCertSha256,
+      );
+    } on TlsCertMismatchException catch (e) {
+      return ConnectionTestResult(
+        ok: false,
+        errorCode: ConnectionTestErrorCode.certMismatch,
+        message: formatRpcError(e),
+        observedCertSha256: e.actualSha256,
+        expectedCertSha256: e.expectedSha256,
+      );
+    } on TimeoutException catch (e) {
+      return ConnectionTestResult(
+        ok: false,
+        errorCode: ConnectionTestErrorCode.timeout,
+        message: formatRpcError(e),
+        observedCertSha256: observedFingerprint,
+        expectedCertSha256: profile.pinnedCertSha256,
+      );
+    } on HandshakeException catch (e) {
+      if (mismatch != null) {
+        return ConnectionTestResult(
+          ok: false,
+          errorCode: ConnectionTestErrorCode.certMismatch,
+          message: formatRpcError(mismatch!),
+          observedCertSha256: mismatch!.actualSha256,
+          expectedCertSha256: mismatch!.expectedSha256,
+        );
+      }
+      return ConnectionTestResult(
+        ok: false,
+        errorCode: ConnectionTestErrorCode.tlsHandshake,
+        message: formatRpcError(e),
+        observedCertSha256: observedFingerprint,
+        expectedCertSha256: profile.pinnedCertSha256,
+      );
+    } on SocketException catch (e) {
+      return ConnectionTestResult(
+        ok: false,
+        errorCode: ConnectionTestErrorCode.networkUnreachable,
+        message: formatRpcError(e),
+        observedCertSha256: observedFingerprint,
+        expectedCertSha256: profile.pinnedCertSha256,
+      );
+    } on TruenasRpcException catch (e) {
+      return ConnectionTestResult(
+        ok: false,
+        errorCode: e.isAuthError
+            ? ConnectionTestErrorCode.authFailed
+            : ConnectionTestErrorCode.rpcError,
+        message: formatRpcError(e),
+        observedCertSha256: observedFingerprint,
+        expectedCertSha256: profile.pinnedCertSha256,
+      );
+    } catch (e) {
+      if (mismatch != null) {
+        return ConnectionTestResult(
+          ok: false,
+          errorCode: ConnectionTestErrorCode.certMismatch,
+          message: formatRpcError(mismatch!),
+          observedCertSha256: mismatch!.actualSha256,
+          expectedCertSha256: mismatch!.expectedSha256,
+        );
+      }
+      return ConnectionTestResult(
+        ok: false,
+        errorCode: ConnectionTestErrorCode.unknown,
+        message: formatRpcError(e),
+        observedCertSha256: observedFingerprint,
+        expectedCertSha256: profile.pinnedCertSha256,
+      );
     }
   }
 
   Future<void> _saveProfiles(List<ServerProfile> profiles) async {
     final raw = json.encode(profiles.map((p) => p.toMap()).toList());
-    await _secureStorage.write(key: _kServerProfilesKey, value: raw);
+    await _secureStorage.write(key: kServerProfilesStorageKey, value: raw);
   }
 
   Future<void> saveProfile(ServerProfile profile) async {
-    final current = state.valueOrNull ?? [];
+    final current = state.value ?? [];
     final index = current.indexWhere((p) => p.id == profile.id);
     List<ServerProfile> updated;
     if (index >= 0) {
@@ -129,20 +297,45 @@ class AuthNotifier extends StateNotifier<AsyncValue<List<ServerProfile>>> {
     await setActiveServer(profile.id);
   }
 
+  /// Updates (or clears when [sha256] is null/empty) the TOFU pinned TLS
+  /// certificate SHA-256 fingerprint for [serverId].
+  Future<void> updateProfilePin(String serverId, String? sha256) async {
+    final current = state.value ?? [];
+    final idx = current.indexWhere((p) => p.id == serverId);
+    if (idx < 0) return;
+
+    final normalized = (sha256 != null && sha256.trim().isNotEmpty)
+        ? TruenasTlsFactory.normalizeFingerprint(sha256)
+        : null;
+
+    final updated = List<ServerProfile>.from(current)
+      ..[idx] = normalized == null
+          ? current[idx].copyWith(clearPinnedCert: true)
+          : current[idx].copyWith(pinnedCertSha256: normalized);
+
+    state = AsyncValue.data(updated);
+    await _saveProfiles(updated);
+  }
+
   Future<void> deleteProfile(String id) async {
-    final current = state.valueOrNull ?? [];
+    final current = state.value ?? [];
     final updated = current.where((p) => p.id != id).toList();
     state = AsyncValue.data(updated);
     await _saveProfiles(updated);
+    if (!mounted) return;
     if (updated.isNotEmpty) {
       await setActiveServer(updated.first.id);
     } else {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(kActiveServerIdPrefKey);
+      if (!mounted) return;
       _ref.read(activeServerIdProvider.notifier).state = null;
+      _ref.read(activeRouteProvider.notifier).state = ActiveRoute.lan;
     }
   }
 
   Future<void> toggleRoute(String profileId, ActiveRoute newRoute) async {
-    final current = state.valueOrNull ?? [];
+    final current = state.value ?? [];
     final updated = current.map((p) {
       if (p.id == profileId) {
         return p.copyWith(activeRoute: newRoute);
@@ -150,6 +343,9 @@ class AuthNotifier extends StateNotifier<AsyncValue<List<ServerProfile>>> {
       return p;
     }).toList();
     state = AsyncValue.data(updated);
+    if (_ref.read(activeServerIdProvider) == profileId) {
+      _ref.read(activeRouteProvider.notifier).state = newRoute;
+    }
     await _saveProfiles(updated);
   }
 
@@ -158,7 +354,7 @@ class AuthNotifier extends StateNotifier<AsyncValue<List<ServerProfile>>> {
   Future<void> updateWolMacIfEmpty(String profileId, String macAddress) async {
     final normalized = WakeOnLanService.normalizeMac(macAddress);
     if (normalized == null) return;
-    final current = state.valueOrNull ?? [];
+    final current = state.value ?? [];
     final idx = current.indexWhere((p) => p.id == profileId);
     if (idx < 0) return;
     final target = current[idx];
@@ -170,17 +366,20 @@ class AuthNotifier extends StateNotifier<AsyncValue<List<ServerProfile>>> {
     await _saveProfiles(updated);
   }
 
-  /// Probes LAN (`primaryHost`) first, then VPN (`secondaryHost`) if configured.
-  /// Returns the reachable [ActiveRoute], or `null` if both are unreachable.
+  /// Probes LAN (`primaryHost`) first, then VPN (`secondaryHost`) if configured
+  /// and [ServerProfile.useSecondaryAsFallback] is enabled.
+  /// Returns the reachable [ActiveRoute], or `null` if unreachable.
   Future<ActiveRoute?> probeServerRoutes(
     ServerProfile profile, {
     Duration timeout = const Duration(seconds: 5),
   }) async {
-    final lanOk = await _pingProfileHost(profile, ActiveRoute.lan, timeout: timeout);
+    final lanOk =
+        await _pingProfileHost(profile, ActiveRoute.lan, timeout: timeout);
     if (lanOk) return ActiveRoute.lan;
 
-    if (profile.secondaryHost?.trim().isNotEmpty == true) {
-      final vpnOk = await _pingProfileHost(profile, ActiveRoute.vpn, timeout: timeout);
+    if (profile.useSecondaryAsFallback && profile.hasSecondaryHost) {
+      final vpnOk =
+          await _pingProfileHost(profile, ActiveRoute.vpn, timeout: timeout);
       if (vpnOk) return ActiveRoute.vpn;
     }
     return null;
@@ -192,32 +391,16 @@ class AuthNotifier extends StateNotifier<AsyncValue<List<ServerProfile>>> {
     required Duration timeout,
   }) async {
     try {
-      final scoped = profile.copyWith(activeRoute: route);
-      final dio = Dio(
-        BaseOptions(
-          connectTimeout: timeout,
-          receiveTimeout: timeout,
+      final res = await TruenasRpcClient.withOneShot<dynamic>(
+        profile,
+        route,
+        (client) => client.invoke(
+          TruenasRpcMethods.corePing,
+          timeout: timeout,
         ),
+        timeout: timeout,
       );
-      dio.httpClientAdapter = IOHttpClientAdapter(
-        createHttpClient: () {
-          final client = HttpClient();
-          if (scoped.allowSelfSigned) {
-            client.badCertificateCallback = (cert, host, port) => true;
-          }
-          return client;
-        },
-      );
-      final headers = <String, String>{};
-      if (scoped.authType == AuthType.apiKey && scoped.apiKey?.isNotEmpty == true) {
-        headers['Authorization'] = 'Bearer ${scoped.apiKey}';
-      } else if (scoped.username != null && scoped.password != null) {
-        final basic = base64Encode(utf8.encode('${scoped.username}:${scoped.password}'));
-        headers['Authorization'] = 'Basic $basic';
-      }
-      final url = '${scoped.normalizedHttpUrl}/api/v2.0/system/info';
-      final res = await dio.get(url, options: Options(headers: headers));
-      return res.statusCode == 200;
+      return res == 'pong' || res == true || res != null;
     } catch (_) {
       return false;
     }

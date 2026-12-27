@@ -8,6 +8,7 @@ void main() {
   group('NotificationService Alert Deduplication Tests', () {
     setUp(() {
       SharedPreferences.setMockInitialValues({});
+      NotificationService.instance.resetCacheForTesting();
     });
 
     test('Alert is not seen initially', () async {

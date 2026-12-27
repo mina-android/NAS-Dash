@@ -21,7 +21,13 @@ subprojects {
         if (project.plugins.hasPlugin("com.android.application") ||
             project.plugins.hasPlugin("com.android.library")) {
             project.extensions.findByType(com.android.build.gradle.BaseExtension::class.java)?.apply {
-                compileSdkVersion(36)
+                val currentCompileSdk = compileSdkVersion
+                    ?.removePrefix("android-")
+                    ?.substringBefore(".")
+                    ?.toIntOrNull() ?: 0
+                if (currentCompileSdk < 36) {
+                    compileSdkVersion(36)
+                }
                 compileOptions {
                     sourceCompatibility = JavaVersion.VERSION_17
                     targetCompatibility = JavaVersion.VERSION_17

@@ -1,47 +1,72 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/format_utils.dart';
 
 const String kLandscapeLockPrefsKey = 'nas_dash_landscape_lock';
 const MethodChannel _deviceChannel = MethodChannel('com.ma.nasdash/device');
 
+/// Queries the native Android app version (`v<versionName>+<versionCode>`).
+Future<String> getAppVersion() async {
+  try {
+    final version = await _deviceChannel.invokeMethod<String>('getAppVersion');
+    if (version != null && version.trim().isNotEmpty) {
+      return version.trim();
+    }
+  } catch (_) {}
+  return FormatUtils.placeholder;
+}
+
 class DeviceTelemetryStatus {
   final int batteryLevel;
+  final bool hasBatteryReading;
   final bool isCharging;
   final String formattedTime;
 
   const DeviceTelemetryStatus({
-    this.batteryLevel = 100,
+    this.batteryLevel = 0,
+    this.hasBatteryReading = false,
     this.isCharging = false,
     this.formattedTime = '--:--',
   });
 
-  factory DeviceTelemetryStatus.fromMap(Map<dynamic, dynamic> map, {DateTime? now}) {
+  String get batteryDisplay =>
+      hasBatteryReading ? '$batteryLevel%' : FormatUtils.placeholder;
+
+  factory DeviceTelemetryStatus.fromMap(
+    Map<dynamic, dynamic> map, {
+    DateTime? now,
+  }) {
     final dt = now ?? DateTime.now();
     final rawLevel = map['level'];
-    final level = (rawLevel is num) ? rawLevel.toInt().clamp(0, 100) : 100;
+    final hasReading = rawLevel is num && rawLevel.isFinite;
+    final level = hasReading ? rawLevel.toInt().clamp(0, 100) : 0;
     final charging = map['isCharging'] == true;
     return DeviceTelemetryStatus(
       batteryLevel: level,
+      hasBatteryReading: hasReading,
       isCharging: charging,
-      formattedTime: DateFormat('HH:mm').format(dt),
+      formattedTime: FormatUtils.formatClock(dt),
     );
   }
 
   DeviceTelemetryStatus copyWith({
     int? batteryLevel,
+    bool? hasBatteryReading,
     bool? isCharging,
     String? formattedTime,
   }) {
     return DeviceTelemetryStatus(
       batteryLevel: batteryLevel ?? this.batteryLevel,
+      hasBatteryReading: hasBatteryReading ?? this.hasBatteryReading,
       isCharging: isCharging ?? this.isCharging,
       formattedTime: formattedTime ?? this.formattedTime,
     );
   }
 }
+
+typedef DeviceTelemetryState = DeviceTelemetryStatus;
 
 final landscapeModeProvider =
     StateNotifierProvider<LandscapeModeNotifier, bool>((ref) {
@@ -59,6 +84,7 @@ class LandscapeModeNotifier extends StateNotifier<bool> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final locked = prefs.getBool(kLandscapeLockPrefsKey) ?? false;
+      if (!mounted) return;
       state = locked;
       if (applyPlatformEffects && locked) {
         await _applyHardwareMode(true);
@@ -110,33 +136,53 @@ final deviceTelemetryProvider =
 });
 
 class DeviceTelemetryNotifier extends StateNotifier<DeviceTelemetryStatus> {
+  static const Duration pollInterval = Duration(seconds: 15);
+
   Timer? _timer;
+  bool _isActive = false;
 
   DeviceTelemetryNotifier()
       : super(DeviceTelemetryStatus(
-          batteryLevel: 100,
+          batteryLevel: 0,
+          hasBatteryReading: false,
           isCharging: false,
-          formattedTime: DateFormat('HH:mm').format(DateTime.now()),
-        )) {
-    refresh();
-    _timer = Timer.periodic(const Duration(seconds: 15), (_) => refresh());
+          formattedTime: FormatUtils.formatClock(DateTime.now()),
+        ));
+
+  /// Enables or pauses the 15-second battery/clock polling timer.
+  ///
+  /// Should be set to `true` only when the app is foregrounded AND in landscape.
+  void setActive(bool active) {
+    if (active == _isActive) return;
+    _isActive = active;
+    if (_isActive) {
+      refresh();
+      _timer?.cancel();
+      _timer = Timer.periodic(pollInterval, (_) => refresh());
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
   }
 
   Future<void> refresh() async {
-    final nowStr = DateFormat('HH:mm').format(DateTime.now());
+    final nowStr = FormatUtils.formatClock(DateTime.now());
     try {
       final res = await _deviceChannel.invokeMethod('getBatteryStatus');
+      if (!mounted) return;
       if (res is Map) {
         state = DeviceTelemetryStatus.fromMap(res);
         return;
       }
     } catch (_) {}
+    if (!mounted) return;
     state = state.copyWith(formattedTime: nowStr);
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _timer = null;
     super.dispose();
   }
 }

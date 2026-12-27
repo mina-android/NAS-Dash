@@ -1,6 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/widgets/app_modal_sheet.dart';
 import '../../../../core/widgets/glass_card.dart';
+import '../../../../core/widgets/state_views.dart';
 import '../../../system/providers/system_provider.dart';
 
 class SmbAclBottomSheet extends StatefulWidget {
@@ -40,18 +42,27 @@ class _SmbAclBottomSheetState extends State<SmbAclBottomSheet> {
       _error = null;
     });
 
-    final data = await widget.systemNotifier.getFilesystemAcl(widget.sharePath);
-    if (!mounted) return;
+    try {
+      final data = await widget.systemNotifier.getFilesystemAcl(widget.sharePath);
+      if (!mounted) return;
 
-    if (data == null) {
+      if (data == null) {
+        setState(() {
+          _loading = false;
+          _error =
+              'Unable to fetch ACL for this share path. TrueNAS filesystem permissions may be POSIX or restricted.';
+        });
+      } else {
+        setState(() {
+          _loading = false;
+          _aclData = data;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Unable to fetch ACL for this share path. TrueNAS filesystem permissions may be POSIX or restricted.';
-      });
-    } else {
-      setState(() {
-        _loading = false;
-        _aclData = data;
+        _error = 'Failed to fetch ACL: $e';
       });
     }
   }
@@ -89,7 +100,8 @@ class _SmbAclBottomSheetState extends State<SmbAclBottomSheet> {
     required Map<String, String> uidMap,
     required Map<String, String> gidMap,
   }) {
-    final cleanWho = (who != null && who.trim().isNotEmpty && who != 'null') ? who.trim() : null;
+    final cleanWho =
+        (who != null && who.trim().isNotEmpty && who != 'null') ? who.trim() : null;
     final cleanId = (id.isNotEmpty && id != 'null' && id != '-1') ? id : '';
     final upperTag = tag.toUpperCase();
 
@@ -138,92 +150,52 @@ class _SmbAclBottomSheetState extends State<SmbAclBottomSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final colorScheme = Theme.of(context).colorScheme;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.scaffoldBackgroundColor,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(context).viewInsets.bottom + 24),
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.75,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                color: colorScheme.outlineVariant.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.security_outlined, color: colorScheme.onSurfaceVariant, size: 22),
-                  const SizedBox(width: 8),
-                  Text(
-                    'SMB Share ACL: ${widget.shareName}',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: colorScheme.onSurface,
-                    ),
-                  ),
-                ],
-              ),
-              IconButton(
-                icon: const Icon(Icons.close, size: 20),
-                onPressed: () => Navigator.pop(context),
-              ),
-            ],
-          ),
-          Text(
-            widget.sharePath,
-            style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 12),
-          const Divider(),
-          const SizedBox(height: 8),
-          Expanded(
-            child: _loading
-                ? Center(child: CircularProgressIndicator(color: colorScheme.primary))
-                : _error != null
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(16.0),
-                          child: Text(
-                            _error!,
-                            style: const TextStyle(color: AppColors.critical, fontSize: 13),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      )
-                    : _buildAclContent(colorScheme),
-          ),
-        ],
-      ),
+    return AppModalSheet(
+      title: 'SMB ACL: ${widget.shareName}',
+      subtitle: widget.sharePath,
+      icon: Icons.security_outlined,
+      contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      actions: [
+        IconButton(
+          tooltip: 'Refresh ACL',
+          icon: const Icon(Icons.refresh_rounded, size: 20),
+          color: colorScheme.onSurfaceVariant,
+          onPressed: _loading ? null : _loadAcl,
+        ),
+      ],
+      child: _buildBody(colorScheme),
     );
   }
 
-  Widget _buildAclContent(ColorScheme colorScheme) {
-    final acl = _aclData?['acl'] as List? ?? [];
-    final aclType = _aclData?['acltype'] as String? ?? 'NFSv4 / POSIX';
+  Widget _buildBody(ColorScheme colorScheme) {
+    if (_loading) {
+      return const SkeletonList(
+        itemCount: 3,
+        linesPerCard: 2,
+        showLeading: false,
+        shrinkWrap: true,
+        padding: EdgeInsets.symmetric(vertical: 4),
+      );
+    }
+
+    if (_error != null) {
+      return AppErrorState(
+        title: 'Unable to load ACL',
+        message: _error,
+        onRetry: _loadAcl,
+        padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+      );
+    }
+
+    final acl = _aclData?['acl'] as List? ?? const [];
+    final aclType = _aclData?['acltype']?.toString() ?? 'NFSv4 / POSIX';
 
     final uidMap = <String, String>{};
     for (final u in widget.users) {
       final uid = u['uid']?.toString();
-      final username = u['username'] as String?;
+      final username = u['username']?.toString();
       if (uid != null && username != null && username.isNotEmpty) {
         uidMap[uid] = username;
       }
@@ -232,7 +204,7 @@ class _SmbAclBottomSheetState extends State<SmbAclBottomSheet> {
     final gidMap = <String, String>{};
     for (final g in widget.groups) {
       final gid = g['gid']?.toString();
-      final groupName = (g['group'] as String?) ?? (g['name'] as String?);
+      final groupName = (g['group'] ?? g['name'])?.toString();
       if (gid != null && groupName != null && groupName.isNotEmpty) {
         gidMap[gid] = groupName;
       }
@@ -242,54 +214,15 @@ class _SmbAclBottomSheetState extends State<SmbAclBottomSheet> {
     final ownerGroup = _resolveGroupName(_aclData?['gid'], gidMap);
 
     return ListView(
+      shrinkWrap: true,
       children: [
         GlassCard(
           padding: const EdgeInsets.all(12),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              Expanded(
-                child: Column(
-                  children: [
-                    Text('ACL Type', style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant)),
-                    const SizedBox(height: 2),
-                    Text(
-                      aclType,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: Column(
-                  children: [
-                    Text('Owner User', style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant)),
-                    const SizedBox(height: 2),
-                    Text(
-                      ownerUser,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: Column(
-                  children: [
-                    Text('Owner Group', style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant)),
-                    const SizedBox(height: 2),
-                    Text(
-                      ownerGroup,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-              ),
+              _summaryItem(colorScheme, 'ACL Type', aclType),
+              _summaryItem(colorScheme, 'Owner User', ownerUser),
+              _summaryItem(colorScheme, 'Owner Group', ownerGroup),
             ],
           ),
         ),
@@ -298,30 +231,31 @@ class _SmbAclBottomSheetState extends State<SmbAclBottomSheet> {
           'ACCESS CONTROL ENTRIES (${acl.length})',
           style: TextStyle(
             fontSize: 11,
-            fontWeight: FontWeight.bold,
+            fontWeight: FontWeight.w700,
             letterSpacing: 0.6,
-            color: colorScheme.primary,
+            color: colorScheme.onSurfaceVariant,
           ),
         ),
         const SizedBox(height: 6),
         if (acl.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Center(
-              child: Text(
-                'No explicit ACL entries found.',
-                style: TextStyle(color: colorScheme.onSurfaceVariant),
-              ),
-            ),
+          const AppEmptyState(
+            icon: Icons.lock_open_outlined,
+            title: 'No explicit ACL entries',
+            subtitle: 'No custom access control entries were reported for this path.',
+            padding: EdgeInsets.symmetric(vertical: 20, horizontal: 12),
           )
         else
-          ...acl.map((entry) {
-            final tag = entry['tag'] as String? ?? 'USER';
+          ...acl.whereType<Map>().map((rawEntry) {
+            final entry = Map<String, dynamic>.from(rawEntry);
+            final tag = entry['tag']?.toString() ?? 'USER';
             final who = entry['who']?.toString();
             final id = entry['id']?.toString() ?? '';
-            final type = entry['type'] as String? ?? 'ALLOW';
-            final isAllow = type.toUpperCase() == 'ALLOW';
-            final perms = entry['perms'] as Map<String, dynamic>?;
+            final type = entry['type']?.toString().toUpperCase() ?? 'ALLOW';
+            final isAllow = type == 'ALLOW';
+            final badgeColor = isAllow ? AppColors.healthy : AppColors.critical;
+            final perms = entry['perms'] is Map
+                ? Map<String, dynamic>.from(entry['perms'] as Map)
+                : null;
 
             final identityLabel = _formatAclIdentity(
               tag: tag,
@@ -336,64 +270,57 @@ class _SmbAclBottomSheetState extends State<SmbAclBottomSheet> {
             final activePerms = perms?.entries
                     .where((e) => e.value == true)
                     .map((e) => e.key.toUpperCase())
-                    .toList() ??
-                [];
+                    .toList(growable: false) ??
+                const <String>[];
 
             return Container(
               margin: const EdgeInsets.only(bottom: 8),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                  color: isAllow
-                      ? AppColors.healthy.withValues(alpha: 0.25)
-                      : AppColors.critical.withValues(alpha: 0.25),
+                  color: badgeColor.withValues(alpha: 0.25),
                 ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
+                      Icon(
+                        tag.toUpperCase().contains('GROUP')
+                            ? Icons.group_outlined
+                            : Icons.person_outline,
+                        size: 16,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
                       Expanded(
-                        child: Row(
-                          children: [
-                            Icon(
-                              tag.toUpperCase().contains('GROUP')
-                                  ? Icons.group_outlined
-                                  : Icons.person_outline,
-                              size: 16,
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                identityLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                              ),
-                            ),
-                          ],
+                        child: Text(
+                          identityLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: colorScheme.onSurface,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: isAllow
-                              ? AppColors.healthy.withValues(alpha: 0.15)
-                              : AppColors.critical.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(4),
+                          color: badgeColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(5),
                         ),
                         child: Text(
                           type,
                           style: TextStyle(
                             fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            color: isAllow ? AppColors.healthy : AppColors.critical,
+                            fontWeight: FontWeight.w700,
+                            color: badgeColor,
                           ),
                         ),
                       ),
@@ -406,14 +333,21 @@ class _SmbAclBottomSheetState extends State<SmbAclBottomSheet> {
                       runSpacing: 4,
                       children: activePerms.map((p) {
                         return Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
                             color: colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(4),
+                            borderRadius: BorderRadius.circular(5),
                           ),
-                          child: Text(p, style: TextStyle(fontSize: 9, color: colorScheme.onSurfaceVariant)),
+                          child: Text(
+                            p,
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w600,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
                         );
-                      }).toList(),
+                      }).toList(growable: false),
                     ),
                   ],
                 ],
@@ -421,6 +355,31 @@ class _SmbAclBottomSheetState extends State<SmbAclBottomSheet> {
             );
           }),
       ],
+    );
+  }
+
+  Widget _summaryItem(ColorScheme colorScheme, String label, String value) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: colorScheme.onSurface,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

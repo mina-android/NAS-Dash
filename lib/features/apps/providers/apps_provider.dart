@@ -1,16 +1,40 @@
-import 'package:dio/dio.dart';
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import '../../../core/constants/api_endpoints.dart';
-import '../../../core/network/truenas_http_client.dart';
+import '../../../core/network/rpc_error_utils.dart';
+import '../../../core/network/truenas_rpc_client.dart';
 import '../models/app_model.dart';
+
+enum AppJobAction {
+  starting,
+  stopping,
+  restarting,
+  upgrading;
+
+  String get label {
+    switch (this) {
+      case AppJobAction.starting:
+        return 'Starting';
+      case AppJobAction.stopping:
+        return 'Stopping';
+      case AppJobAction.restarting:
+        return 'Restarting';
+      case AppJobAction.upgrading:
+        return 'Upgrading';
+    }
+  }
+}
 
 class AppActionResult {
   final bool ok;
+  final bool timedOut;
   final int? jobId;
   final String? errorMessage;
 
   const AppActionResult({
     required this.ok,
+    this.timedOut = false,
     this.jobId,
     this.errorMessage,
   });
@@ -31,12 +55,14 @@ class BatchUpgradeResult {
 }
 
 class AppJobProgress {
-  final String action;
+  final AppJobAction action;
+  final int? jobId;
   final double? percent;
   final String? description;
 
   const AppJobProgress({
     required this.action,
+    this.jobId,
     this.percent,
     this.description,
   });
@@ -48,35 +74,126 @@ final activeAppJobsProvider = StateProvider<Map<String, AppJobProgress>>((ref) {
 
 final appsProvider =
     StateNotifierProvider<AppsNotifier, AsyncValue<List<TrueNasApp>>>((ref) {
-  final client = ref.watch(truenasHttpClientProvider);
-  return AppsNotifier(
+  final client = ref.watch(truenasRpcClientProvider);
+  final notifier = AppsNotifier(
     client,
     onJobsChanged: (jobs) {
-      ref.read(activeAppJobsProvider.notifier).state = jobs;
+      if (ref.mounted) {
+        ref.read(activeAppJobsProvider.notifier).state = jobs;
+      }
     },
   );
+  // Reset active jobs cleanly on server switch or provider disposal.
+  ref.onDispose(() {
+    if (ref.mounted) {
+      ref.read(activeAppJobsProvider.notifier).state = const {};
+    }
+  });
+  return notifier;
 });
 
+class _PendingJobWaiter {
+  final int jobId;
+  final String appName;
+  final AppJobAction action;
+  final Completer<AppActionResult> completer = Completer<AppActionResult>();
+
+  _PendingJobWaiter({
+    required this.jobId,
+    required this.appName,
+    required this.action,
+  });
+}
+
 class AppsNotifier extends StateNotifier<AsyncValue<List<TrueNasApp>>> {
-  final TruenasHttpClient _client;
-  final Duration _jobPollInterval;
-  final int _maxJobPolls;
+  final TruenasRpcClient? _client;
+  final Duration _jobTimeout;
   final void Function(Map<String, AppJobProgress>)? _onJobsChanged;
   final Map<String, AppJobProgress> _activeJobs = {};
+  final Map<int, _PendingJobWaiter> _jobWaiters = {};
+  StreamSubscription<Map<String, dynamic>>? _jobsSub;
+  bool _isFetching = false;
 
   AppsNotifier(
     this._client, {
-    Duration jobPollInterval = const Duration(milliseconds: 1500),
-    int maxJobPolls = 120,
-    void Function(Map<String, AppJobProgress>)? onJobsChanged,
-  })  : _jobPollInterval = jobPollInterval,
-        _maxJobPolls = maxJobPolls,
-        _onJobsChanged = onJobsChanged,
-        super(const AsyncValue.loading()) {
-    fetchApps();
+    this._jobTimeout = const Duration(minutes: 3),
+    this._onJobsChanged,
+  }) : super(
+          _client == null
+              ? const AsyncValue.data([])
+              : const AsyncValue.loading(),
+        ) {
+    _onJobsChanged?.call(const {});
+    if (_client != null) {
+      _attachJobsSubscription();
+      unawaited(fetchApps());
+    }
   }
 
   Map<String, AppJobProgress> get activeJobs => Map.unmodifiable(_activeJobs);
+
+  void _attachJobsSubscription() {
+    final client = _client;
+    if (client == null) return;
+    _jobsSub = client
+        .subscribe(TruenasRpcMethods.coreGetJobs)
+        .listen(_handleJobUpdate, onError: (_) {});
+  }
+
+  void _handleJobUpdate(Map<String, dynamic> event) {
+    if (!mounted) return;
+    final rawFields = event['fields'];
+    if (rawFields is! Map) return;
+    final job = Map<String, dynamic>.from(rawFields);
+    final jobId = _extractJobId(job['id'] ?? event['id']);
+    if (jobId == null) return;
+
+    final waiter = _jobWaiters[jobId];
+    if (waiter == null) return;
+
+    _applyJobSnapshot(waiter, job);
+  }
+
+  void _applyJobSnapshot(_PendingJobWaiter waiter, Map<String, dynamic> job) {
+    final stateStr = job['state']?.toString().toUpperCase() ?? '';
+    if (stateStr == 'SUCCESS') {
+      if (!waiter.completer.isCompleted) {
+        waiter.completer.complete(
+          AppActionResult(ok: true, jobId: waiter.jobId),
+        );
+      }
+      return;
+    }
+    if (stateStr == 'FAILED' || stateStr == 'ABORTED') {
+      if (!waiter.completer.isCompleted) {
+        waiter.completer.complete(
+          AppActionResult(
+            ok: false,
+            jobId: waiter.jobId,
+            errorMessage: _extractJobError(job, stateStr),
+          ),
+        );
+      }
+      return;
+    }
+
+    final progress = job['progress'];
+    double? percent;
+    String? description;
+    if (progress is Map) {
+      percent = (progress['percent'] as num?)?.toDouble();
+      description = progress['description']?.toString();
+    }
+    _setAppJob(
+      waiter.appName,
+      AppJobProgress(
+        action: waiter.action,
+        jobId: waiter.jobId,
+        percent: percent,
+        description: description,
+      ),
+    );
+  }
 
   void _setAppJob(String appName, AppJobProgress progress) {
     if (!mounted) return;
@@ -90,128 +207,125 @@ class AppsNotifier extends StateNotifier<AsyncValue<List<TrueNasApp>>> {
     _onJobsChanged?.call(Map.unmodifiable(_activeJobs));
   }
 
+  @override
+  void dispose() {
+    unawaited(_jobsSub?.cancel());
+    _jobsSub = null;
+    for (final waiter in _jobWaiters.values) {
+      if (!waiter.completer.isCompleted) {
+        waiter.completer.complete(
+          AppActionResult(
+            ok: false,
+            jobId: waiter.jobId,
+            errorMessage: 'Connection switched before job finished.',
+          ),
+        );
+      }
+    }
+    _jobWaiters.clear();
+    _activeJobs.clear();
+    _onJobsChanged?.call(const {});
+    super.dispose();
+  }
+
+  /// Fetches installed apps from `app.query` only (no N+1 `app.upgrade_summary`).
   Future<void> fetchApps() async {
+    final client = _client;
+    if (client == null || _isFetching) return;
+    _isFetching = true;
+
     try {
-      final res = await _client.get(ApiEndpoints.app);
-      if (res.data is List) {
-        final apps = (res.data as List)
+      final res = await client.call(TruenasRpcMethods.appQuery);
+      if (!mounted) return;
+      if (res is List) {
+        final apps = res
             .whereType<Map>()
             .map((m) => TrueNasApp.fromJson(Map<String, dynamic>.from(m)))
-            .toList();
-        final enriched = await _enrichUpgradeSummaries(apps);
-        if (mounted) {
-          state = AsyncValue.data(enriched);
-        }
+            .toList(growable: false);
+        state = AsyncValue.data(apps);
       }
     } catch (e, st) {
-      if (mounted) {
+      if (mounted && state.value == null) {
         state = AsyncValue.error(e, st);
       }
+    } finally {
+      _isFetching = false;
     }
   }
 
-  bool _needsUpgradeSummary(TrueNasApp app) {
-    if (!app.upgradeAvailable) return false;
-    final current = app.humanVersion.isNotEmpty ? app.humanVersion : app.version;
-    final next = app.upgradeHumanVersion?.isNotEmpty == true
-        ? app.upgradeHumanVersion!
-        : (app.upgradeVersion ?? '');
-    return next.isEmpty || next == current;
-  }
-
-  Future<List<TrueNasApp>> _enrichUpgradeSummaries(List<TrueNasApp> apps) async {
-    final targets = apps.where(_needsUpgradeSummary).toList();
-    if (targets.isEmpty) return apps;
-
-    final Map<String, TrueNasApp> enrichedByName = {};
-    await Future.wait(
-      targets.map((app) async {
-        final updated = await _fetchUpgradeSummary(app);
-        if (updated != null) {
-          enrichedByName[app.name] = updated;
-        }
-      }),
-    );
-
-    if (enrichedByName.isEmpty) return apps;
-    return apps.map((app) => enrichedByName[app.name] ?? app).toList();
-  }
-
-  Future<TrueNasApp?> _fetchUpgradeSummary(TrueNasApp app) async {
-    Response<dynamic>? res;
+  /// Lazily fetches `app.upgrade_summary` for a single app (e.g. detail sheet
+  /// or upgrade confirmation dialog).
+  Future<AppUpgradeSummary?> fetchUpgradeSummary(String appName) async {
+    final client = _client;
+    if (client == null) return null;
     try {
-      res = await _client.post(
-        ApiEndpoints.appUpgradeSummary,
-        data: {'app_name': app.name},
+      final raw = await client.call(
+        TruenasRpcMethods.appUpgradeSummary,
+        [appName],
       );
-    } on DioException catch (e) {
-      final status = e.response?.statusCode;
-      if (status == 400 || status == 422) {
-        try {
-          res = await _client.post(
-            ApiEndpoints.appUpgradeSummary,
-            data: '"${app.name}"',
-          );
-        } catch (_) {
-          return null;
-        }
-      } else {
-        return null;
+      if (!mounted || raw is! Map) return null;
+      final summary = AppUpgradeSummary.fromJson(
+        appName,
+        Map<String, dynamic>.from(raw),
+      );
+
+      // Enrich the matching app in local state if already loaded.
+      final current = state.value;
+      if (current != null) {
+        state = AsyncValue.data(
+          current.map((app) {
+            if (app.name != appName) return app;
+            return app.copyWith(
+              upgradeVersion: summary.latestVersion ?? app.upgradeVersion,
+              upgradeHumanVersion:
+                  summary.latestHumanVersion ?? app.upgradeHumanVersion,
+              changelog: summary.changelog ?? app.changelog,
+            );
+          }).toList(growable: false),
+        );
       }
+      return summary;
     } catch (_) {
       return null;
     }
-
-    if (res.data is! Map) return null;
-    final summary = Map<String, dynamic>.from(res.data as Map);
-    final availableVersions = summary['available_versions_for_upgrade'] as List?;
-    final firstAvailable = (availableVersions != null &&
-            availableVersions.isNotEmpty &&
-            availableVersions.first is Map)
-        ? Map<String, dynamic>.from(availableVersions.first as Map)
-        : null;
-
-    final upHuman = summary['upgrade_human_version'] as String? ??
-        summary['latest_human_version'] as String? ??
-        firstAvailable?['human_version'] as String?;
-    final upVer = summary['upgrade_version'] as String? ??
-        summary['latest_version'] as String? ??
-        firstAvailable?['version'] as String?;
-
-    if ((upHuman == null || upHuman.isEmpty) && (upVer == null || upVer.isEmpty)) {
-      return null;
-    }
-
-    return app.copyWith(
-      upgradeHumanVersion: (upHuman != null && upHuman.isNotEmpty) ? upHuman : null,
-      upgradeVersion: (upVer != null && upVer.isNotEmpty) ? upVer : null,
-    );
   }
 
   Future<AppActionResult> startApp(String appName) {
     return _runLifecycleAction(
       appName: appName,
-      actionLabel: 'Starting',
-      collectionEndpoint: ApiEndpoints.appStart,
-      legacyActionSegment: 'start',
+      action: AppJobAction.starting,
+      method: TruenasRpcMethods.appStart,
     );
   }
 
   Future<AppActionResult> stopApp(String appName) {
     return _runLifecycleAction(
       appName: appName,
-      actionLabel: 'Stopping',
-      collectionEndpoint: ApiEndpoints.appStop,
-      legacyActionSegment: 'stop',
+      action: AppJobAction.stopping,
+      method: TruenasRpcMethods.appStop,
+    );
+  }
+
+  Future<AppActionResult> restartApp(String appName) {
+    return _runLifecycleAction(
+      appName: appName,
+      action: AppJobAction.restarting,
+      method: TruenasRpcMethods.appRestart,
     );
   }
 
   Future<AppActionResult> _runLifecycleAction({
     required String appName,
-    required String actionLabel,
-    required String collectionEndpoint,
-    required String legacyActionSegment,
+    required AppJobAction action,
+    required String method,
   }) async {
+    final client = _client;
+    if (client == null) {
+      return const AppActionResult(
+        ok: false,
+        errorMessage: 'No active server connected.',
+      );
+    }
     if (_activeJobs.containsKey(appName)) {
       return AppActionResult(
         ok: false,
@@ -219,70 +333,38 @@ class AppsNotifier extends StateNotifier<AsyncValue<List<TrueNasApp>>> {
       );
     }
 
-    _setAppJob(appName, AppJobProgress(action: actionLabel));
+    _setAppJob(appName, AppJobProgress(action: action));
     try {
-      final res = await _postLifecycleWithFallbacks(
-        appName: appName,
-        collectionEndpoint: collectionEndpoint,
-        legacyActionSegment: legacyActionSegment,
-      );
-
-      final jobId = _extractJobId(res.data);
+      final raw = await client.call(method, [appName]);
+      final jobId = _extractJobId(raw);
       if (jobId != null) {
         final jobResult = await _waitForJob(
+          client,
           jobId,
           appName: appName,
-          actionLabel: actionLabel,
+          action: action,
         );
-        await fetchApps();
+        if (mounted) await fetchApps();
         return jobResult;
       }
 
-      await fetchApps();
+      if (mounted) await fetchApps();
       return const AppActionResult(ok: true);
-    } on DioException catch (e) {
-      return AppActionResult(ok: false, errorMessage: _extractDioError(e));
     } catch (e) {
-      return AppActionResult(ok: false, errorMessage: e.toString());
+      return AppActionResult(ok: false, errorMessage: formatRpcError(e));
     } finally {
       _clearAppJob(appName);
     }
   }
 
-  Future<Response<dynamic>> _postLifecycleWithFallbacks({
-    required String appName,
-    required String collectionEndpoint,
-    required String legacyActionSegment,
-  }) async {
-    try {
-      return await _client.post(collectionEndpoint, data: '"$appName"');
-    } on DioException catch (e) {
-      final status = e.response?.statusCode;
-      if (status == 400 || status == 422) {
-        try {
-          return await _client.post(collectionEndpoint, data: {'app_name': appName});
-        } on DioException catch (e2) {
-          final status2 = e2.response?.statusCode;
-          if (status2 == 404 || status2 == 405) {
-            return await _client.post(
-              '${ApiEndpoints.app}/id/$appName/$legacyActionSegment',
-              data: <String, dynamic>{},
-            );
-          }
-          rethrow;
-        }
-      }
-      if (status == 404 || status == 405) {
-        return await _client.post(
-          '${ApiEndpoints.app}/id/$appName/$legacyActionSegment',
-          data: <String, dynamic>{},
-        );
-      }
-      rethrow;
-    }
-  }
-
   Future<AppActionResult> upgradeApp(String appName) async {
+    final client = _client;
+    if (client == null) {
+      return const AppActionResult(
+        ok: false,
+        errorMessage: 'No active server connected.',
+      );
+    }
     if (_activeJobs.containsKey(appName)) {
       return AppActionResult(
         ok: false,
@@ -290,66 +372,36 @@ class AppsNotifier extends StateNotifier<AsyncValue<List<TrueNasApp>>> {
       );
     }
 
-    _setAppJob(appName, const AppJobProgress(action: 'Upgrading'));
+    _setAppJob(appName, const AppJobProgress(action: AppJobAction.upgrading));
     try {
-      final res = await _postUpgradeWithFallbacks(appName);
-      final jobId = _extractJobId(res.data);
+      dynamic raw;
+      try {
+        raw = await client.call(
+          TruenasRpcMethods.appUpgrade,
+          [appName, const <String, dynamic>{}],
+        );
+      } on TruenasRpcException {
+        raw = await client.call(TruenasRpcMethods.appUpgrade, [appName]);
+      }
+
+      final jobId = _extractJobId(raw);
       if (jobId != null) {
         final jobResult = await _waitForJob(
+          client,
           jobId,
           appName: appName,
-          actionLabel: 'Upgrading',
+          action: AppJobAction.upgrading,
         );
-        await fetchApps();
+        if (mounted) await fetchApps();
         return jobResult;
       }
 
-      await fetchApps();
+      if (mounted) await fetchApps();
       return const AppActionResult(ok: true);
-    } on DioException catch (e) {
-      return AppActionResult(ok: false, errorMessage: _extractDioError(e));
     } catch (e) {
-      return AppActionResult(ok: false, errorMessage: e.toString());
+      return AppActionResult(ok: false, errorMessage: formatRpcError(e));
     } finally {
       _clearAppJob(appName);
-    }
-  }
-
-  Future<Response<dynamic>> _postUpgradeWithFallbacks(String appName) async {
-    try {
-      return await _client.post(
-        ApiEndpoints.appUpgrade,
-        data: {
-          'app_name': appName,
-          'options': <String, dynamic>{},
-        },
-      );
-    } on DioException catch (e) {
-      final status = e.response?.statusCode;
-      if (status == 400 || status == 422) {
-        try {
-          return await _client.post(
-            ApiEndpoints.appUpgrade,
-            data: {'app_name': appName},
-          );
-        } on DioException catch (e2) {
-          final status2 = e2.response?.statusCode;
-          if (status2 == 404 || status2 == 405) {
-            return await _client.post(
-              '${ApiEndpoints.app}/id/$appName/upgrade',
-              data: <String, dynamic>{},
-            );
-          }
-          rethrow;
-        }
-      }
-      if (status == 404 || status == 405) {
-        return await _client.post(
-          '${ApiEndpoints.app}/id/$appName/upgrade',
-          data: <String, dynamic>{},
-        );
-      }
-      rethrow;
     }
   }
 
@@ -375,6 +427,66 @@ class AppsNotifier extends StateNotifier<AsyncValue<List<TrueNasApp>>> {
     );
   }
 
+  Future<AppActionResult> _waitForJob(
+    TruenasRpcClient client,
+    int jobId, {
+    required String appName,
+    required AppJobAction action,
+  }) async {
+    final waiter = _PendingJobWaiter(
+      jobId: jobId,
+      appName: appName,
+      action: action,
+    );
+    _jobWaiters[jobId] = waiter;
+    _setAppJob(appName, AppJobProgress(action: action, jobId: jobId));
+
+    // One-shot fallback check in case the job already completed before
+    // the subscription delivered its update frame.
+    unawaited(_checkJobOnce(client, waiter));
+
+    try {
+      return await waiter.completer.future.timeout(
+        _jobTimeout,
+        onTimeout: () => AppActionResult(
+          ok: false,
+          timedOut: true,
+          jobId: jobId,
+          errorMessage: 'Timed out waiting for job #$jobId',
+        ),
+      );
+    } finally {
+      _jobWaiters.remove(jobId);
+    }
+  }
+
+  Future<void> _checkJobOnce(
+    TruenasRpcClient client,
+    _PendingJobWaiter waiter,
+  ) async {
+    try {
+      final raw = await client.call(
+        TruenasRpcMethods.coreGetJobs,
+        [
+          [
+            ['id', '=', waiter.jobId],
+          ],
+        ],
+      );
+      if (!mounted || waiter.completer.isCompleted) return;
+      if (raw is List && raw.isNotEmpty && raw.first is Map) {
+        _applyJobSnapshot(
+          waiter,
+          Map<String, dynamic>.from(raw.first as Map),
+        );
+      } else if (raw is Map) {
+        _applyJobSnapshot(waiter, Map<String, dynamic>.from(raw));
+      }
+    } catch (_) {
+      // Rely on core.get_jobs subscription stream.
+    }
+  }
+
   int? _extractJobId(dynamic data) {
     if (data is int) return data;
     if (data is num) return data.toInt();
@@ -387,61 +499,6 @@ class AppsNotifier extends StateNotifier<AsyncValue<List<TrueNasApp>>> {
     return null;
   }
 
-  Future<AppActionResult> _waitForJob(
-    int jobId, {
-    required String appName,
-    required String actionLabel,
-  }) async {
-    for (int i = 0; i < _maxJobPolls; i++) {
-      if (!mounted) {
-        return AppActionResult(ok: true, jobId: jobId);
-      }
-      try {
-        final res = await _client.get('${ApiEndpoints.coreJobs}?id=$jobId');
-        Map<String, dynamic>? job;
-        if (res.data is List && (res.data as List).isNotEmpty) {
-          final first = (res.data as List).first;
-          if (first is Map) {
-            job = Map<String, dynamic>.from(first);
-          }
-        } else if (res.data is Map) {
-          job = Map<String, dynamic>.from(res.data as Map);
-        }
-
-        if (job != null) {
-          final stateStr = job['state']?.toString().toUpperCase() ?? '';
-          if (stateStr == 'SUCCESS') {
-            return AppActionResult(ok: true, jobId: jobId);
-          }
-          if (stateStr == 'FAILED' || stateStr == 'ABORTED') {
-            final err = _extractJobError(job, stateStr);
-            return AppActionResult(ok: false, jobId: jobId, errorMessage: err);
-          }
-
-          final progress = job['progress'] as Map?;
-          final percent = (progress?['percent'] as num?)?.toDouble();
-          final description = progress?['description']?.toString();
-          _setAppJob(
-            appName,
-            AppJobProgress(
-              action: actionLabel,
-              percent: percent,
-              description: description,
-            ),
-          );
-        }
-      } catch (_) {
-        // Ignore transient polling errors while job is executing
-      }
-
-      if (i < _maxJobPolls - 1 && _jobPollInterval > Duration.zero) {
-        await Future<void>.delayed(_jobPollInterval);
-      }
-    }
-
-    return AppActionResult(ok: true, jobId: jobId);
-  }
-
   String _extractJobError(Map<String, dynamic> job, String stateStr) {
     final err = job['error']?.toString().trim();
     if (err != null && err.isNotEmpty) return err;
@@ -450,23 +507,5 @@ class AppsNotifier extends StateNotifier<AsyncValue<List<TrueNasApp>>> {
       return excInfo['repr'].toString();
     }
     return 'TrueNAS job $stateStr';
-  }
-
-  String _extractDioError(DioException error) {
-    final status = error.response?.statusCode;
-    final data = error.response?.data;
-    String? detail;
-    if (data is Map) {
-      detail = (data['message'] ?? data['reason'] ?? data['detail'] ?? data['error'])?.toString();
-    } else if (data is String && data.trim().isNotEmpty) {
-      detail = data.trim();
-    }
-    if (detail != null && detail.isNotEmpty) {
-      return status != null ? 'HTTP $status: $detail' : detail;
-    }
-    if (status != null) {
-      return 'HTTP $status${error.message != null ? ' (${error.message})' : ''}';
-    }
-    return error.message ?? error.type.name;
   }
 }

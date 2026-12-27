@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const String _kThemeModeKey = 'nas_dash_theme_mode';
@@ -40,6 +40,7 @@ class ThemeSettingsNotifier extends StateNotifier<ThemeSettings> {
       final prefs = await SharedPreferences.getInstance();
       final modeIndex = prefs.getInt(_kThemeModeKey) ?? ThemeMode.system.index;
       final useDynamic = prefs.getBool(_kUseDynamicColorsKey) ?? true;
+      if (!mounted) return;
 
       state = ThemeSettings(
         themeMode: ThemeMode.values[modeIndex.clamp(0, ThemeMode.values.length - 1)],
@@ -50,13 +51,17 @@ class ThemeSettingsNotifier extends StateNotifier<ThemeSettings> {
 
   Future<void> setThemeMode(ThemeMode mode) async {
     state = state.copyWith(themeMode: mode);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_kThemeModeKey, mode.index);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_kThemeModeKey, mode.index);
+    } catch (_) {}
   }
 
   Future<void> setUseDynamicColors(bool useDynamic) async {
     state = state.copyWith(useDynamicColors: useDynamic);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_kUseDynamicColorsKey, useDynamic);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kUseDynamicColorsKey, useDynamic);
+    } catch (_) {}
   }
 }

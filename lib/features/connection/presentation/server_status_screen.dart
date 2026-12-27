@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../core/providers/landscape_mode_provider.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../core/providers/server_connection_provider.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/widgets/app_modal_sheet.dart';
+import '../../../core/widgets/frosted_app_bar.dart';
 import '../../../core/widgets/glass_card.dart';
 import '../../../features/auth/models/server_profile.dart';
 import '../../../features/auth/presentation/onboarding_screen.dart';
@@ -25,77 +26,65 @@ class ServerStatusScreen extends ConsumerWidget {
     List<ServerProfile> profiles,
   ) {
     final colorScheme = Theme.of(context).colorScheme;
-    showModalBottomSheet(
+    showAppModalSheet<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: colorScheme.surfaceContainerLow,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'Server Connection & Profiles',
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-              ),
-              const SizedBox(height: 12),
-              if (activeServer != null)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.edit_outlined),
-                  title: Text('Edit "${activeServer.name}"'),
-                  subtitle: Text(
-                    activeServer.hasWolMac
-                        ? 'MAC: ${activeServer.wolMacAddress} • ${activeServer.currentHost}'
-                        : 'Configure IP, VPN, or Wake-on-LAN MAC address',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => OnboardingScreen(initialProfile: activeServer),
-                      ),
-                    );
-                  },
-                ),
+      builder: (ctx) => AppModalSheet(
+        title: 'Server Connection & Profiles',
+        icon: Icons.dns_rounded,
+        scrollable: true,
+        contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (activeServer != null)
               ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.add_circle_outline_rounded),
-                title: const Text('Add Another Server'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: Icon(
+                  Icons.edit_outlined,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                title: Text('Edit "${activeServer.name}"'),
+                subtitle: Text(
+                  activeServer.hasWolMac
+                      ? 'MAC: ${activeServer.wolMacAddress} • ${activeServer.hostForRoute(activeServer.activeRoute)}'
+                      : 'Configure IP, VPN, or Wake-on-LAN MAC address',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () {
                   Navigator.pop(ctx);
                   Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const OnboardingScreen()),
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          OnboardingScreen(initialProfile: activeServer),
+                    ),
                   );
                 },
               ),
-              if (profiles.length > 1) ...[
-                const Divider(),
-                const SizedBox(height: 6),
-                Text(
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              leading: Icon(
+                Icons.add_circle_outline_rounded,
+                color: colorScheme.onSurfaceVariant,
+              ),
+              title: const Text('Add Another Server'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.pop(ctx);
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const OnboardingScreen()),
+                );
+              },
+            ),
+            if (profiles.length > 1) ...[
+              const Divider(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
+                child: Text(
                   'Switch Active Server',
                   style: TextStyle(
                     fontSize: 12,
@@ -103,30 +92,45 @@ class ServerStatusScreen extends ConsumerWidget {
                     color: colorScheme.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 6),
-                ...profiles.map(
-                  (p) => ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      p.id == activeServer?.id
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_off,
-                      color: p.id == activeServer?.id
-                          ? colorScheme.primary
-                          : colorScheme.onSurfaceVariant,
-                    ),
-                    title: Text(p.name),
-                    subtitle: Text(p.currentHost, style: const TextStyle(fontSize: 12)),
-                    onTap: () async {
-                      Navigator.pop(ctx);
-                      await ref.read(authStateProvider.notifier).setActiveServer(p.id);
-                    },
+              ),
+              ...profiles.map(
+                (p) => ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: Icon(
+                    p.id == activeServer?.id
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_off,
+                    color: p.id == activeServer?.id
+                        ? colorScheme.primary
+                        : colorScheme.onSurfaceVariant,
                   ),
+                  title: Text(p.name),
+                  subtitle: Text(
+                    p.hostForRoute(p.activeRoute),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await ref
+                        .read(authStateProvider.notifier)
+                        .setActiveServer(p.id);
+                  },
                 ),
-              ],
+              ),
             ],
-          ),
+          ],
         ),
+      ),
+    );
+  }
+
+  void _openConfigureWol(BuildContext context, ServerProfile activeServer) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => OnboardingScreen(initialProfile: activeServer),
       ),
     );
   }
@@ -138,23 +142,7 @@ class ServerStatusScreen extends ConsumerWidget {
   ) async {
     if (activeServer == null) return;
     if (!activeServer.hasWolMac) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text(
-            'No MAC address saved for this server. Add it in Server Settings.',
-          ),
-          action: SnackBarAction(
-            label: 'Edit',
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => OnboardingScreen(initialProfile: activeServer),
-                ),
-              );
-            },
-          ),
-        ),
-      );
+      _openConfigureWol(context, activeServer);
       return;
     }
 
@@ -167,6 +155,10 @@ class ServerStatusScreen extends ConsumerWidget {
           backgroundColor: AppColors.critical,
         ),
       );
+    } else if (res.warningMessage != null && res.warningMessage!.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(res.warningMessage!)),
+      );
     }
   }
 
@@ -174,13 +166,17 @@ class ServerStatusScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final connState = ref.watch(serverConnectionProvider);
     final activeServer = ref.watch(activeServerProvider);
-    final profiles = ref.watch(authStateProvider).valueOrNull ?? [];
-    final isLandscapeLocked = ref.watch(landscapeModeProvider);
-    final isLandscape =
-        isLandscapeLocked || MediaQuery.of(context).orientation == Orientation.landscape;
+    final profiles = ref.watch(authStateProvider).value ?? [];
+    final mediaQuery = MediaQuery.of(context);
+    final isLandscape = mediaQuery.orientation == Orientation.landscape;
 
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+
+    final activeRoute =
+        connState.activeRoute ?? activeServer?.activeRoute ?? ActiveRoute.lan;
+    final activeRouteLabel = activeRoute == ActiveRoute.vpn ? 'VPN' : 'LAN';
+    final activeRouteHost = activeServer?.hostForRoute(activeRoute);
 
     final (
       IconData heroIcon,
@@ -210,7 +206,7 @@ class ServerStatusScreen extends ConsumerWidget {
           Icons.bolt_rounded,
           AppColors.healthy,
           'Waking Server...',
-          'Magic packet sent to ${activeServer?.wolMacAddress ?? 'server'}. Polling every 5 seconds until online.',
+          'Magic packet sent to ${activeServer?.wolMacAddress ?? 'server'}. Polling every ${ServerConnectionNotifier.wolPollInterval.inSeconds} seconds until online.',
         ),
       ServerConnectionStatus.offline || ServerConnectionStatus.online => (
           Icons.cloud_off_rounded,
@@ -221,58 +217,69 @@ class ServerStatusScreen extends ConsumerWidget {
     };
 
     final actions = _buildActions(context, ref, connState, activeServer);
+    final totalRestartSeconds =
+        ServerConnectionNotifier.restartWaitDuration.inSeconds.toDouble();
+    final restartProgress = totalRestartSeconds > 0
+        ? (1.0 - (connState.countdownRemainingSeconds / totalRestartSeconds))
+            .clamp(0.0, 1.0)
+        : 0.0;
 
-    final statusSummarySection = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 82,
-          height: 82,
-          decoration: BoxDecoration(
-            color: accentColor.withValues(alpha: 0.14),
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-              color: accentColor.withValues(alpha: 0.35),
-              width: 1.5,
+    final statusSummarySection = Semantics(
+      container: true,
+      liveRegion: true,
+      label: '$title. $subtitle',
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 82,
+            height: 82,
+            decoration: BoxDecoration(
+              color: accentColor.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: accentColor.withValues(alpha: 0.35),
+                width: 1.5,
+              ),
+            ),
+            child: connState.status == ServerConnectionStatus.checking ||
+                    connState.isProbing
+                ? Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          color: accentColor,
+                        ),
+                      ),
+                      Icon(heroIcon, size: 28, color: accentColor),
+                    ],
+                  )
+                : Icon(heroIcon, size: 40, color: accentColor),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.bold,
             ),
           ),
-          child: connState.status == ServerConnectionStatus.checking ||
-                  connState.isProbing
-              ? Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.5,
-                        color: accentColor,
-                      ),
-                    ),
-                    Icon(heroIcon, size: 28, color: accentColor),
-                  ],
-                )
-              : Icon(heroIcon, size: 40, color: accentColor),
-        ),
-        const SizedBox(height: 18),
-        Text(
-          title,
-          textAlign: TextAlign.center,
-          style: theme.textTheme.headlineSmall?.copyWith(
-            fontWeight: FontWeight.bold,
+          const SizedBox(height: 8),
+          Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.4,
+              color: colorScheme.onSurfaceVariant,
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          subtitle,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 13.5,
-            height: 1.4,
-            color: colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ],
+        ],
+      ),
     );
 
     final detailAndActionsSection = Column(
@@ -281,64 +288,71 @@ class ServerStatusScreen extends ConsumerWidget {
       children: [
         if (connState.status == ServerConnectionStatus.restarting ||
             connState.status == ServerConnectionStatus.waking) ...[
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Column(
-              children: [
-                Text(
-                  _formatCountdown(connState.countdownRemainingSeconds),
-                  style: TextStyle(
-                    fontSize: 32,
-                    fontWeight: FontWeight.w800,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+          Semantics(
+            label:
+                'Countdown ${_formatCountdown(connState.countdownRemainingSeconds)}',
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              decoration: BoxDecoration(
+                color:
+                    colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                children: [
+                  Text(
+                    _formatCountdown(connState.countdownRemainingSeconds),
+                    style: TextStyle(
+                      fontSize: 32,
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: accentColor,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  LinearProgressIndicator(
+                    value: connState.status == ServerConnectionStatus.restarting
+                        ? restartProgress
+                        : null,
+                    borderRadius: BorderRadius.circular(4),
                     color: accentColor,
                   ),
-                ),
-                const SizedBox(height: 6),
-                LinearProgressIndicator(
-                  value: connState.status == ServerConnectionStatus.restarting
-                      ? (1.0 - (connState.countdownRemainingSeconds / 180.0))
-                          .clamp(0.0, 1.0)
-                      : null,
-                  borderRadius: BorderRadius.circular(4),
-                  color: accentColor,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  connState.status == ServerConnectionStatus.restarting
-                      ? 'Auto-refreshing connection when timer reaches 00:00'
-                      : 'Checking server availability every 5s...',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: colorScheme.onSurfaceVariant,
+                  const SizedBox(height: 6),
+                  Text(
+                    connState.status == ServerConnectionStatus.restarting
+                        ? 'Auto-refreshing connection when timer reaches 00:00'
+                        : 'Checking server availability every ${ServerConnectionNotifier.wolPollInterval.inSeconds}s...',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 16),
         ],
         if (connState.lastError != null && connState.lastError!.isNotEmpty) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.critical.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: AppColors.critical.withValues(alpha: 0.35),
+          Semantics(
+            liveRegion: true,
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.critical.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: AppColors.critical.withValues(alpha: 0.35),
+                ),
               ),
-            ),
-            child: Text(
-              connState.lastError!,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 12,
-                color: AppColors.critical,
+              child: Text(
+                connState.lastError!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.critical,
+                ),
               ),
             ),
           ),
@@ -353,7 +367,13 @@ class ServerStatusScreen extends ConsumerWidget {
             ),
             child: Row(
               children: [
-                Icon(Icons.dns_rounded, size: 18, color: colorScheme.onSurfaceVariant),
+                Icon(
+                  activeRoute == ActiveRoute.vpn
+                      ? Icons.vpn_lock_rounded
+                      : Icons.dns_rounded,
+                  size: 18,
+                  color: colorScheme.onSurfaceVariant,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -368,12 +388,13 @@ class ServerStatusScreen extends ConsumerWidget {
                       ),
                       Text(
                         activeServer.hasWolMac
-                            ? '${activeServer.primaryHost} • MAC ${activeServer.wolMacAddress}'
-                            : '${activeServer.primaryHost} • No WoL MAC saved',
-                        maxLines: 1,
+                            ? '$activeRouteLabel • $activeRouteHost • MAC ${activeServer.wolMacAddress}'
+                            : '$activeRouteLabel • $activeRouteHost • No WoL MAC saved',
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 11.5,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                           color: colorScheme.onSurfaceVariant,
                         ),
                       ),
@@ -389,28 +410,29 @@ class ServerStatusScreen extends ConsumerWidget {
       ],
     );
 
+    final topPadding = mediaQuery.padding.top + kToolbarHeight;
+
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
+      extendBodyBehindAppBar: true,
+      appBar: FrostedAppBar(
+        automaticallyImplyLeading: false,
         title: Text(
           activeServer?.name ?? 'NAS Dash',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+        ),
+        onTitleTap: () => _openServerManagementSheet(
+          context,
+          ref,
+          activeServer,
+          profiles,
         ),
         actions: [
           IconButton(
-            tooltip: isLandscapeLocked ? 'Unlock Orientation' : 'Lock Landscape',
-            icon: Icon(
-              isLandscapeLocked
-                  ? Icons.screen_lock_landscape_rounded
-                  : Icons.stay_current_landscape_rounded,
-            ),
-            onPressed: () =>
-                ref.read(landscapeModeProvider.notifier).toggleLandscapeLock(),
-          ),
-          IconButton(
+            style: frostedAppBarActionStyle(context),
             tooltip: 'Server Settings & Profiles',
-            icon: const Icon(Icons.tune_rounded),
+            icon: const Icon(Icons.tune_rounded, size: 19),
             onPressed: () => _openServerManagementSheet(
               context,
               ref,
@@ -421,9 +443,15 @@ class ServerStatusScreen extends ConsumerWidget {
         ],
       ),
       body: SafeArea(
+        top: false,
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              topPadding + 16,
+              20,
+              20,
+            ),
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: isLandscape ? 780 : 460),
               child: GlassCard(
@@ -475,8 +503,14 @@ class ServerStatusScreen extends ConsumerWidget {
       case ServerConnectionStatus.shutDown:
         return [
           FilledButton.icon(
-            onPressed: () => _handleWakeOnLan(context, ref, activeServer),
-            icon: const Icon(Icons.power_settings_new_rounded),
+            onPressed: activeServer == null
+                ? null
+                : () => _handleWakeOnLan(context, ref, activeServer),
+            icon: Icon(
+              activeServer?.hasWolMac == true
+                  ? Icons.power_settings_new_rounded
+                  : Icons.settings_ethernet_rounded,
+            ),
             label: Text(
               activeServer?.hasWolMac == true
                   ? 'Wake on LAN'
@@ -485,7 +519,8 @@ class ServerStatusScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 10),
           OutlinedButton.icon(
-            onPressed: connState.isProbing ? null : () => notifier.checkConnection(),
+            onPressed:
+                connState.isProbing ? null : () => notifier.checkConnection(),
             icon: const Icon(Icons.refresh_rounded),
             label: const Text('Check Connection'),
           ),
@@ -494,7 +529,8 @@ class ServerStatusScreen extends ConsumerWidget {
       case ServerConnectionStatus.restarting:
         return [
           FilledButton.icon(
-            onPressed: connState.isProbing ? null : () => notifier.checkConnection(),
+            onPressed:
+                connState.isProbing ? null : () => notifier.checkConnection(),
             icon: const Icon(Icons.refresh_rounded),
             label: const Text('Check Now'),
           ),
@@ -503,7 +539,9 @@ class ServerStatusScreen extends ConsumerWidget {
       case ServerConnectionStatus.waking:
         return [
           FilledButton.icon(
-            onPressed: () => _handleWakeOnLan(context, ref, activeServer),
+            onPressed: activeServer == null
+                ? null
+                : () => _handleWakeOnLan(context, ref, activeServer),
             icon: const Icon(Icons.bolt_rounded),
             label: const Text('Send Magic Packet Again'),
           ),
@@ -519,14 +557,21 @@ class ServerStatusScreen extends ConsumerWidget {
       case ServerConnectionStatus.online:
         return [
           FilledButton.icon(
-            onPressed: connState.isProbing ? null : () => notifier.checkConnection(),
+            onPressed:
+                connState.isProbing ? null : () => notifier.checkConnection(),
             icon: const Icon(Icons.refresh_rounded),
             label: const Text('Refresh Connection'),
           ),
           const SizedBox(height: 10),
           OutlinedButton.icon(
-            onPressed: () => _handleWakeOnLan(context, ref, activeServer),
-            icon: const Icon(Icons.power_settings_new_rounded),
+            onPressed: activeServer == null
+                ? null
+                : () => _handleWakeOnLan(context, ref, activeServer),
+            icon: Icon(
+              activeServer?.hasWolMac == true
+                  ? Icons.power_settings_new_rounded
+                  : Icons.settings_ethernet_rounded,
+            ),
             label: Text(
               activeServer?.hasWolMac == true
                   ? 'Wake on LAN'

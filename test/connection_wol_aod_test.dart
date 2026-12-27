@@ -94,7 +94,7 @@ void main() {
       final notifier = ServerConnectionNotifier(
         initialServer: _makeProfile(),
         probeRoutes: (_) async => nextProbe,
-        onRouteSelected: (_, __) async {},
+        onRouteSelected: (_, _) async {},
         sendWolPacket: (_) async => const WolSendResult(ok: true),
         onServerOnline: () => onlineCalls++,
         autoStart: false,
@@ -118,7 +118,7 @@ void main() {
       final notifier = ServerConnectionNotifier(
         initialServer: _makeProfile(),
         probeRoutes: (_) async => probeResult,
-        onRouteSelected: (_, __) async {},
+        onRouteSelected: (_, _) async {},
         sendWolPacket: (_) async {
           wolCount++;
           return const WolSendResult(ok: true);
@@ -150,7 +150,7 @@ void main() {
       final notifier = ServerConnectionNotifier(
         initialServer: _makeProfile(),
         probeRoutes: (_) async => probeResult,
-        onRouteSelected: (_, __) async {},
+        onRouteSelected: (_, _) async {},
         sendWolPacket: (_) async => const WolSendResult(ok: true),
         onServerOnline: () {},
         autoStart: false,

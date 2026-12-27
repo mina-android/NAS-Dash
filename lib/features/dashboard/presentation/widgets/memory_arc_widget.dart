@@ -1,16 +1,19 @@
-import 'package:flutter/material.dart';
+import 'package:fl_chart/fl_chart.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../../core/theme/app_colors.dart';
-import '../../../../core/widgets/glass_card.dart';
+import '../../../../core/utils/format_utils.dart';
 
 class MemoryArcWidget extends StatelessWidget {
-  final int ramUsedBytes;
+  final int? ramUsedBytes;
   final int ramTotalBytes;
-  final int ramFreeBytes;
-  final int ramCachedBuffersBytes;
-  final int arcSizeBytes;
-  final double arcHitRatio;
-  final int swapTotalBytes;
-  final int swapUsedBytes;
+  final int? ramFreeBytes;
+  final int? ramCachedBuffersBytes;
+  final int? arcSizeBytes;
+  final int? arcFreeBytes;
+  final int? arcAvailableBytes;
+  final double? arcHitRatio;
+  final int? swapTotalBytes;
+  final int? swapUsedBytes;
   final bool eccMemory;
   final List<double> ramHistory;
   final bool isCompact;
@@ -19,150 +22,181 @@ class MemoryArcWidget extends StatelessWidget {
     super.key,
     required this.ramUsedBytes,
     required this.ramTotalBytes,
-    this.ramFreeBytes = 0,
-    this.ramCachedBuffersBytes = 0,
+    this.ramFreeBytes,
+    this.ramCachedBuffersBytes,
     required this.arcSizeBytes,
+    this.arcFreeBytes,
+    this.arcAvailableBytes,
     required this.arcHitRatio,
-    this.swapTotalBytes = 0,
-    this.swapUsedBytes = 0,
+    this.swapTotalBytes,
+    this.swapUsedBytes,
     this.eccMemory = false,
     this.ramHistory = const [],
     this.isCompact = false,
   });
-
-  String _formatBytes(num bytes) {
-    if (bytes >= 1073741824) {
-      return '${(bytes / 1073741824).toStringAsFixed(1)} GiB';
-    } else if (bytes >= 1048576) {
-      return '${(bytes / 1048576).toStringAsFixed(0)} MiB';
-    }
-    return '$bytes B';
-  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    final effectiveTotal = ramTotalBytes > 0 ? ramTotalBytes : 1;
-    final totalUsed = ramUsedBytes;
-    final arcRatio = (arcSizeBytes / effectiveTotal).clamp(0.0, 1.0);
-    final usedRatio = (totalUsed / effectiveTotal).clamp(0.0, 1.0);
-    final appRatio = (usedRatio - arcRatio).clamp(0.0, 1.0);
-    final cachedRatio = (ramCachedBuffersBytes / effectiveTotal).clamp(0.0, 1.0);
-    final freeRatio = (1.0 - appRatio - arcRatio - cachedRatio).clamp(0.0, 1.0);
+    final hasTotal = ramTotalBytes > 0;
+    final usedBytes = ramUsedBytes;
+    final arcBytes = arcSizeBytes;
+    final cachedBytes = ramCachedBuffersBytes;
 
-    final usedPercent = (usedRatio * 100).toStringAsFixed(1);
+    final double? usedPct = (usedBytes != null && hasTotal)
+        ? (usedBytes / ramTotalBytes * 100.0).clamp(0.0, 100.0)
+        : null;
 
-    return GlassCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.memory_rounded, color: colorScheme.primary, size: 20),
-                  const SizedBox(width: 8),
-                  Text(
-                    'RAM & ZFS ARC Memory',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: colorScheme.onSurface,
-                    ),
-                  ),
-                  if (eccMemory) ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: AppColors.healthy.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: AppColors.healthy.withValues(alpha: 0.3)),
-                      ),
-                      child: const Text(
-                        'ECC',
-                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.healthy),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: colorScheme.primary.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '$usedPercent% Used',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: colorScheme.primary),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
+    final int? appsOsBytes = (usedBytes != null && arcBytes != null)
+        ? (usedBytes - arcBytes).clamp(0, usedBytes)
+        : usedBytes;
 
-          // Multi-segment memory usage bar
-          ClipRRect(
-            borderRadius: BorderRadius.circular(6),
-            child: SizedBox(
-              height: 10,
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: (appRatio * 1000).toInt().clamp(1, 1000),
-                    child: Container(color: colorScheme.primary),
-                  ),
-                  Expanded(
-                    flex: (arcRatio * 1000).toInt().clamp(1, 1000),
-                    child: Container(color: AppColors.secondary),
-                  ),
-                  if (cachedRatio > 0.01)
-                    Expanded(
-                      flex: (cachedRatio * 1000).toInt().clamp(1, 1000),
-                      child: Container(color: AppColors.warning),
-                    ),
-                  Expanded(
-                    flex: (freeRatio * 1000).toInt().clamp(1, 1000),
-                    child: Container(color: colorScheme.surfaceContainerHighest),
-                  ),
-                ],
+    final int? freeBytes = ramFreeBytes ??
+        ((usedBytes != null && hasTotal)
+            ? (ramTotalBytes - usedBytes).clamp(0, ramTotalBytes)
+            : null);
+
+    final double arcRatio = (arcBytes != null && hasTotal)
+        ? (arcBytes / ramTotalBytes).clamp(0.0, 1.0)
+        : 0.0;
+    final double appsRatio = (appsOsBytes != null && hasTotal)
+        ? (appsOsBytes / ramTotalBytes).clamp(0.0, 1.0)
+        : 0.0;
+    final double cachedRatio =
+        (cachedBytes != null && cachedBytes > 0 && hasTotal)
+            ? (cachedBytes / ramTotalBytes).clamp(0.0, 1.0)
+            : 0.0;
+    final double freeRatio =
+        (1.0 - appsRatio - arcRatio - cachedRatio).clamp(0.0, 1.0);
+
+    final int appsFlex = (appsRatio * 1000).round();
+    final int arcFlex = (arcRatio * 1000).round();
+    final int cachedFlex = (cachedRatio * 1000).round();
+    final int freeFlex = (freeRatio * 1000).round();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              FormatUtils.formatPercent(usedPct, decimals: 1),
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: colorScheme.primary,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
-          ),
-          const SizedBox(height: 10),
-
-          // 2x3 Compact Telemetry Grid (using Row/Expanded to avoid ScrollView MediaQuery padding)
-          Row(
-            children: [
-              Expanded(
-                child: _StatTile(
-                  color: colorScheme.primary,
-                  title: 'Apps / OS',
-                  value: _formatBytes(ramUsedBytes - arcSizeBytes > 0 ? ramUsedBytes - arcSizeBytes : ramUsedBytes),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                usedBytes != null && hasTotal
+                    ? '${FormatUtils.formatBytes(usedBytes)} / ${FormatUtils.formatBytes(ramTotalBytes)}'
+                    : 'Used',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _StatTile(
-                  color: AppColors.secondary,
-                  title: 'ZFS ARC',
-                  value: _formatBytes(arcSizeBytes),
+            ),
+            if (eccMemory) ...[
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppColors.healthy.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: AppColors.healthy.withValues(alpha: 0.28),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _StatTile(
-                  color: AppColors.healthy,
-                  title: 'ARC Hit %',
-                  value: '${arcHitRatio.toStringAsFixed(1)}%',
+                child: const Text(
+                  'ECC',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.healthy,
+                  ),
                 ),
               ),
             ],
+          ],
+        ),
+        const SizedBox(height: 10),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: SizedBox(
+            height: 9,
+            child: (appsFlex + arcFlex + cachedFlex + freeFlex) <= 0
+                ? Container(color: colorScheme.surfaceContainerHighest)
+                : Row(
+                    children: [
+                      if (appsFlex > 0)
+                        Expanded(
+                          flex: appsFlex,
+                          child: Container(color: colorScheme.primary),
+                        ),
+                      if (arcFlex > 0)
+                        Expanded(
+                          flex: arcFlex,
+                          child: Container(color: AppColors.secondary),
+                        ),
+                      if (cachedFlex > 0)
+                        Expanded(
+                          flex: cachedFlex,
+                          child: Container(color: AppColors.warning),
+                        ),
+                      if (freeFlex > 0)
+                        Expanded(
+                          flex: freeFlex,
+                          child: Container(
+                            color: colorScheme.surfaceContainerHighest,
+                          ),
+                        ),
+                    ],
+                  ),
           ),
+        ),
+        if (!isCompact && ramHistory.length >= 2) ...[
+          const SizedBox(height: 12),
+          _MemorySparkline(
+            values: ramHistory,
+            color: colorScheme.primary,
+          ),
+        ],
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: _StatTile(
+                color: colorScheme.primary,
+                title: 'Apps / OS',
+                value: FormatUtils.formatBytes(appsOsBytes),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _StatTile(
+                color: AppColors.secondary,
+                title: 'ZFS ARC',
+                value: FormatUtils.formatBytes(arcBytes),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _StatTile(
+                color: AppColors.healthy,
+                title: 'ARC Hit',
+                value: FormatUtils.formatPercent(arcHitRatio, decimals: 1),
+              ),
+            ),
+          ],
+        ),
+        if (!isCompact) ...[
           const SizedBox(height: 8),
           Row(
             children: [
@@ -170,7 +204,9 @@ class MemoryArcWidget extends StatelessWidget {
                 child: _StatTile(
                   color: colorScheme.outline,
                   title: 'Total RAM',
-                  value: _formatBytes(ramTotalBytes),
+                  value: hasTotal
+                      ? FormatUtils.formatBytes(ramTotalBytes)
+                      : FormatUtils.placeholder,
                 ),
               ),
               const SizedBox(width: 8),
@@ -178,20 +214,100 @@ class MemoryArcWidget extends StatelessWidget {
                 child: _StatTile(
                   color: AppColors.healthy,
                   title: 'Free RAM',
-                  value: _formatBytes(ramFreeBytes > 0 ? ramFreeBytes : (ramTotalBytes - ramUsedBytes)),
+                  value: FormatUtils.formatBytes(freeBytes),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: _StatTile(
-                  color: AppColors.warning,
-                  title: 'Cached / Swap',
-                  value: _formatBytes(ramCachedBuffersBytes > 0 ? ramCachedBuffersBytes : swapUsedBytes),
+                  color: AppColors.info,
+                  title: 'ARC Free',
+                  value: FormatUtils.formatBytes(
+                    arcFreeBytes ?? arcAvailableBytes,
+                  ),
                 ),
               ),
             ],
           ),
         ],
+      ],
+    );
+  }
+}
+
+class _MemorySparkline extends StatelessWidget {
+  final List<double> values;
+  final Color color;
+
+  const _MemorySparkline({
+    required this.values,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final spots = <FlSpot>[
+      for (int i = 0; i < values.length; i++)
+        FlSpot(i.toDouble(), values[i].clamp(0.0, 100.0)),
+    ];
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return RepaintBoundary(
+      child: SizedBox(
+        height: 58,
+        child: LineChart(
+          LineChartData(
+            minX: 0,
+            maxX: (values.length - 1).toDouble(),
+            minY: 0,
+            maxY: 100,
+            gridData: const FlGridData(show: false),
+            titlesData: const FlTitlesData(show: false),
+            borderData: FlBorderData(show: false),
+            lineTouchData: LineTouchData(
+              touchTooltipData: LineTouchTooltipData(
+                getTooltipColor: (_) => colorScheme.surfaceContainerHighest,
+                tooltipBorderRadius: BorderRadius.circular(8),
+                getTooltipItems: (touchedSpots) => touchedSpots
+                    .map(
+                      (s) => LineTooltipItem(
+                        FormatUtils.formatPercent(s.y, decimals: 1),
+                        TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: colorScheme.onSurface,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+            lineBarsData: [
+              LineChartBarData(
+                spots: spots,
+                isCurved: true,
+                preventCurveOverShooting: true,
+                color: color,
+                barWidth: 2.0,
+                isStrokeCapRound: true,
+                dotData: const FlDotData(show: false),
+                belowBarData: BarAreaData(
+                  show: true,
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      color.withValues(alpha: 0.24),
+                      color.withValues(alpha: 0.0),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          duration: Duration.zero,
+        ),
       ),
     );
   }
@@ -202,17 +318,20 @@ class _StatTile extends StatelessWidget {
   final String title;
   final String value;
 
-  const _StatTile({required this.color, required this.title, required this.value});
+  const _StatTile({
+    required this.color,
+    required this.title,
+    required this.value,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final colorScheme = Theme.of(context).colorScheme;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.42),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -221,14 +340,21 @@ class _StatTile extends StatelessWidget {
         children: [
           Row(
             children: [
-              Container(width: 6, height: 6, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
               const SizedBox(width: 5),
               Expanded(
                 child: Text(
                   title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 10, color: colorScheme.onSurfaceVariant),
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ],
@@ -238,7 +364,12 @@ class _StatTile extends StatelessWidget {
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: colorScheme.onSurface),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: colorScheme.onSurface,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ],
       ),

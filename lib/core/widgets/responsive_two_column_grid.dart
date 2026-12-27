@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Splits a list of items into two balanced columns (even indices on the left,
 /// odd indices on the right) for side-by-side landscape masonry layouts without
@@ -77,6 +77,9 @@ class MasonryTwoColumnGrid extends StatelessWidget {
 
 /// Renders a scrollable 2-column paired row list for uniform or near-uniform cards
 /// (such as Storage Pools, Physical Disks, and Installed TrueNAS Apps).
+///
+/// Uses [CrossAxisAlignment.start] instead of [IntrinsicHeight] to avoid expensive
+/// double layout passes during scrolling while keeping 120fps performance.
 class UniformTwoColumnGrid extends StatelessWidget {
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
@@ -103,24 +106,22 @@ class UniformTwoColumnGrid extends StatelessWidget {
       padding: padding,
       physics: physics,
       itemCount: rowCount,
-      separatorBuilder: (_, __) => SizedBox(height: mainAxisSpacing),
+      separatorBuilder: (_, _) => SizedBox(height: mainAxisSpacing),
       itemBuilder: (context, rowIndex) {
         final firstIndex = rowIndex * 2;
         final secondIndex = firstIndex + 1;
 
-        return IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(child: itemBuilder(context, firstIndex)),
-              SizedBox(width: crossAxisSpacing),
-              Expanded(
-                child: secondIndex < itemCount
-                    ? itemBuilder(context, secondIndex)
-                    : const SizedBox.shrink(),
-              ),
-            ],
-          ),
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: itemBuilder(context, firstIndex)),
+            SizedBox(width: crossAxisSpacing),
+            Expanded(
+              child: secondIndex < itemCount
+                  ? itemBuilder(context, secondIndex)
+                  : const SizedBox.shrink(),
+            ),
+          ],
         );
       },
     );

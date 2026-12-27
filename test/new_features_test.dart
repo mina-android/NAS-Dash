@@ -86,8 +86,8 @@ void main() {
         txKilobitsPerSec: 160.0,   // 160 Kbps = 20,000 bytes/s = 19.5 KB/s
       );
 
-      expect(iface.rxFormatted, '1.9 MB/s');
-      expect(iface.txFormatted, '19.5 KB/s');
+      expect(iface.rxFormatted, '1.9 MiB/s');
+      expect(iface.txFormatted, '19.5 KiB/s');
     });
   });
 
@@ -104,7 +104,7 @@ void main() {
 
       expect(profile.normalizedHttpUrl, 'https://192.168.1.50');
       expect(profile.normalizedWsUrl, 'wss://192.168.1.50/api/current');
-      expect(profile.smbHost, '192.168.1.50');
+      expect(profile.hostNameForRoute(ActiveRoute.lan), '192.168.1.50');
     });
   });
 }

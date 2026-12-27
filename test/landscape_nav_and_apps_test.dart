@@ -1,48 +1,20 @@
-import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:nasdash/app_shell.dart';
-import 'package:nasdash/core/network/truenas_http_client.dart';
 import 'package:nasdash/core/providers/landscape_mode_provider.dart';
 import 'package:nasdash/features/apps/models/app_model.dart';
 import 'package:nasdash/features/apps/presentation/apps_screen.dart';
 import 'package:nasdash/features/apps/providers/apps_provider.dart';
-import 'package:nasdash/features/auth/models/server_profile.dart';
 import 'package:nasdash/features/auth/providers/auth_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _NoOpHttpClient implements TruenasHttpClient {
-  @override
-  ServerProfile? get profile => null;
-
-  @override
-  Ref<Object?> get ref => throw UnimplementedError();
-
-  @override
-  late Dio dio = Dio();
-
-  @override
-  Future<Response<T>> get<T>(String path, {Map<String, dynamic>? queryParameters}) async =>
-      Response<T>(requestOptions: RequestOptions(path: path), statusCode: 200);
-
-  @override
-  Future<Response<T>> post<T>(String path, {dynamic data}) async =>
-      Response<T>(requestOptions: RequestOptions(path: path), statusCode: 200);
-
-  @override
-  Future<Response<T>> put<T>(String path, {dynamic data}) async =>
-      Response<T>(requestOptions: RequestOptions(path: path), statusCode: 200);
-
-  @override
-  Future<Response<T>> delete<T>(String path, {dynamic data}) async =>
-      Response<T>(requestOptions: RequestOptions(path: path), statusCode: 200);
-}
+import 'helpers/fake_rpc_client.dart';
 
 class _FakeAppsNotifier extends AppsNotifier {
   final List<TrueNasApp> _initial;
 
-  _FakeAppsNotifier(this._initial) : super(_NoOpHttpClient()) {
+  _FakeAppsNotifier(this._initial) : super(FakeTruenasRpcClient()) {
     state = AsyncValue.data(_initial);
   }
 
@@ -57,7 +29,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  testWidgets('LandscapeSideNavBar stretches 4 destinations evenly across full rail height and shows badges',
+  testWidgets(
+      'LandscapeSideNavBar stretches 4 destinations evenly across full rail height and shows badges',
       (tester) async {
     int tappedIndex = -1;
 
@@ -127,8 +100,9 @@ void main() {
     expect(tappedIndex, equals(2));
   });
 
-  testWidgets('AppsScreen search bar and status filter chips filter apps accurately', (tester) async {
-    final sampleApps = [
+  testWidgets('AppsScreen search bar and status filter chips filter apps accurately',
+      (tester) async {
+    const sampleApps = [
       TrueNasApp(
         id: 'plex',
         name: 'plex',
@@ -161,7 +135,9 @@ void main() {
         overrides: [
           appsProvider.overrideWith((ref) => _FakeAppsNotifier(sampleApps)),
           activeServerProvider.overrideWithValue(null),
-          landscapeModeProvider.overrideWith((ref) => LandscapeModeNotifier(applyPlatformEffects: false)),
+          landscapeModeProvider.overrideWith(
+            (ref) => LandscapeModeNotifier(applyPlatformEffects: false),
+          ),
         ],
         child: const MaterialApp(
           home: AppsScreen(),
@@ -199,7 +175,7 @@ void main() {
     // Non-matching search shows empty state & Clear filters resets
     await tester.enterText(find.byType(TextField), 'nonexistent');
     await tester.pump();
-    expect(find.text('No apps match your filter.'), findsOneWidget);
+    expect(find.text('No apps match your filter'), findsOneWidget);
     await tester.tap(find.text('Clear filters'));
     await tester.pump();
     expect(find.text('plex'), findsOneWidget);

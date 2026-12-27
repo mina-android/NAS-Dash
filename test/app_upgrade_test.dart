@@ -1,125 +1,60 @@
-import 'package:dio/dio.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nasdash/core/constants/api_endpoints.dart';
-import 'package:nasdash/core/network/truenas_http_client.dart';
+import 'package:nasdash/core/network/truenas_rpc_client.dart';
 import 'package:nasdash/features/apps/models/app_model.dart';
 import 'package:nasdash/features/apps/providers/apps_provider.dart';
-import 'package:nasdash/features/auth/models/server_profile.dart';
 
-class _RecordedRequest {
-  final String method;
-  final String path;
-  final dynamic data;
-
-  _RecordedRequest(this.method, this.path, this.data);
-}
-
-class _FakeTruenasHttpClient implements TruenasHttpClient {
-  final List<_RecordedRequest> requests = [];
-  Future<Response<dynamic>> Function(String path, Map<String, dynamic>? query)? onGet;
-  Future<Response<dynamic>> Function(String path, dynamic data)? onPost;
-
-  @override
-  ServerProfile? get profile => null;
-
-  @override
-  Ref<Object?> get ref => throw UnimplementedError();
-
-  @override
-  late Dio dio = Dio();
-
-  @override
-  Future<Response<T>> get<T>(
-    String path, {
-    Map<String, dynamic>? queryParameters,
-  }) async {
-    requests.add(_RecordedRequest('GET', path, queryParameters));
-    if (onGet != null) {
-      final res = await onGet!(path, queryParameters);
-      return Response<T>(
-        requestOptions: res.requestOptions,
-        statusCode: res.statusCode,
-        data: res.data as T?,
-      );
-    }
-    return Response<T>(
-      requestOptions: RequestOptions(path: path),
-      statusCode: 200,
-      data: <dynamic>[] as T,
-    );
-  }
-
-  @override
-  Future<Response<T>> post<T>(String path, {dynamic data}) async {
-    requests.add(_RecordedRequest('POST', path, data));
-    if (onPost != null) {
-      final res = await onPost!(path, data);
-      return Response<T>(
-        requestOptions: res.requestOptions,
-        statusCode: res.statusCode,
-        data: res.data as T?,
-      );
-    }
-    return Response<T>(
-      requestOptions: RequestOptions(path: path),
-      statusCode: 200,
-    );
-  }
-
-  @override
-  Future<Response<T>> put<T>(String path, {dynamic data}) =>
-      throw UnimplementedError();
-
-  @override
-  Future<Response<T>> delete<T>(String path, {dynamic data}) =>
-      throw UnimplementedError();
-}
+import 'helpers/fake_rpc_client.dart';
 
 void main() {
-  group('AppsNotifier Upgrade & Lifecycle', () {
-    test('upgradeApp dispatches POST /api/v2.0/app/upgrade with app_name and options and polls job to SUCCESS',
+  group('AppsNotifier Upgrade & Lifecycle (JSON-RPC 2.0)', () {
+    test('upgradeApp calls app.upgrade with options map and resolves via job stream',
         () async {
-      final client = _FakeTruenasHttpClient();
-      int jobPollCount = 0;
-
-      client.onGet = (path, _) async {
-        if (path.startsWith(ApiEndpoints.coreJobs)) {
-          jobPollCount++;
-          return Response(
-            requestOptions: RequestOptions(path: path),
-            statusCode: 200,
-            data: [
+      late FakeTruenasRpcClient client;
+      client = FakeTruenasRpcClient(
+        onCall: (method, params) async {
+          if (method == TruenasRpcMethods.appUpgrade) {
+            // Emit running then success over the core.get_jobs subscription.
+            scheduleMicrotask(() {
+              client.emitEvent(TruenasRpcMethods.coreGetJobs, {
+                'id': 42,
+                'fields': {
+                  'id': 42,
+                  'state': 'RUNNING',
+                  'progress': {'percent': 50, 'description': 'Pulling image'},
+                },
+              });
+              scheduleMicrotask(() {
+                client.emitEvent(TruenasRpcMethods.coreGetJobs, {
+                  'id': 42,
+                  'fields': {
+                    'id': 42,
+                    'state': 'SUCCESS',
+                    'progress': {'percent': 100},
+                  },
+                });
+              });
+            });
+            return 42;
+          }
+          if (method == TruenasRpcMethods.coreGetJobs) {
+            // Simulate job still running when one-shot check executes.
+            return [
               {
                 'id': 42,
-                'state': jobPollCount == 1 ? 'RUNNING' : 'SUCCESS',
-                'progress': {'percent': jobPollCount == 1 ? 50 : 100},
+                'state': 'RUNNING',
+                'progress': {'percent': 25},
               }
-            ],
-          );
-        }
-        return Response(
-          requestOptions: RequestOptions(path: path),
-          statusCode: 200,
-          data: <dynamic>[],
-        );
-      };
-
-      client.onPost = (path, data) async {
-        if (path == ApiEndpoints.appUpgrade) {
-          return Response(
-            requestOptions: RequestOptions(path: path),
-            statusCode: 200,
-            data: 42,
-          );
-        }
-        return Response(requestOptions: RequestOptions(path: path), statusCode: 200);
-      };
-
-      final notifier = AppsNotifier(
-        client,
-        jobPollInterval: Duration.zero,
+            ];
+          }
+          return <dynamic>[];
+        },
       );
+      addTearDown(client.dispose);
+
+      final notifier = AppsNotifier(client);
+      addTearDown(notifier.dispose);
       await Future<void>.delayed(Duration.zero);
 
       final result = await notifier.upgradeApp('plex');
@@ -127,47 +62,36 @@ void main() {
       expect(result.ok, isTrue);
       expect(result.jobId, equals(42));
       expect(result.errorMessage, isNull);
-      expect(jobPollCount, equals(2));
 
-      final upgradePost = client.requests.firstWhere(
-        (r) => r.method == 'POST' && r.path == ApiEndpoints.appUpgrade,
+      final upgradeCall = client.calls.firstWhere(
+        (c) => c.method == TruenasRpcMethods.appUpgrade,
       );
-      expect(
-        upgradePost.data,
-        equals({'app_name': 'plex', 'options': <String, dynamic>{}}),
-      );
+      expect(upgradeCall.params, equals(['plex', <String, dynamic>{}]));
     });
 
     test('upgradeApp surfaces TrueNAS middleware job error when job state is FAILED',
         () async {
-      final client = _FakeTruenasHttpClient();
-      client.onGet = (path, _) async {
-        if (path.startsWith(ApiEndpoints.coreJobs)) {
-          return Response(
-            requestOptions: RequestOptions(path: path),
-            statusCode: 200,
-            data: [
+      final client = FakeTruenasRpcClient(
+        onCall: (method, params) async {
+          if (method == TruenasRpcMethods.appUpgrade) {
+            return 77;
+          }
+          if (method == TruenasRpcMethods.coreGetJobs) {
+            return [
               {
                 'id': 77,
                 'state': 'FAILED',
                 'error': '[EFAULT] Failed to render compose templates',
               }
-            ],
-          );
-        }
-        return Response(
-          requestOptions: RequestOptions(path: path),
-          statusCode: 200,
-          data: <dynamic>[],
-        );
-      };
-      client.onPost = (path, data) async => Response(
-            requestOptions: RequestOptions(path: path),
-            statusCode: 200,
-            data: 77,
-          );
+            ];
+          }
+          return <dynamic>[];
+        },
+      );
+      addTearDown(client.dispose);
 
-      final notifier = AppsNotifier(client, jobPollInterval: Duration.zero);
+      final notifier = AppsNotifier(client);
+      addTearDown(notifier.dispose);
       await Future<void>.delayed(Duration.zero);
 
       final result = await notifier.upgradeApp('immich');
@@ -177,80 +101,81 @@ void main() {
       expect(result.errorMessage, contains('Failed to render compose templates'));
     });
 
-    test('upgradeApp falls back to app_name-only payload on 422 and legacy /id/ route on 404',
+    test('upgradeApp falls back to appName-only params when options map throws RPC error',
         () async {
-      final client = _FakeTruenasHttpClient();
-      int postCount = 0;
+      int upgradeAttempts = 0;
+      final client = FakeTruenasRpcClient(
+        onCall: (method, params) async {
+          if (method == TruenasRpcMethods.appUpgrade) {
+            upgradeAttempts++;
+            if (upgradeAttempts == 1) {
+              throw const TruenasRpcException(
+                code: -32602,
+                message: 'Invalid params: options not allowed',
+              );
+            }
+            return null;
+          }
+          return <dynamic>[];
+        },
+      );
+      addTearDown(client.dispose);
 
-      client.onPost = (path, data) async {
-        postCount++;
-        if (postCount == 1) {
-          throw DioException(
-            requestOptions: RequestOptions(path: path),
-            response: Response(
-              requestOptions: RequestOptions(path: path),
-              statusCode: 422,
-              data: {'message': 'options not allowed'},
-            ),
-            type: DioExceptionType.badResponse,
-          );
-        }
-        if (postCount == 2) {
-          throw DioException(
-            requestOptions: RequestOptions(path: path),
-            response: Response(
-              requestOptions: RequestOptions(path: path),
-              statusCode: 404,
-            ),
-            type: DioExceptionType.badResponse,
-          );
-        }
-        return Response(requestOptions: RequestOptions(path: path), statusCode: 200);
-      };
-
-      final notifier = AppsNotifier(client, jobPollInterval: Duration.zero);
+      final notifier = AppsNotifier(client);
+      addTearDown(notifier.dispose);
       await Future<void>.delayed(Duration.zero);
 
       final result = await notifier.upgradeApp('pihole');
 
       expect(result.ok, isTrue);
-      final posts = client.requests.where((r) => r.method == 'POST').toList();
-      expect(posts.length, equals(3));
-      expect(posts[0].path, equals(ApiEndpoints.appUpgrade));
-      expect(posts[0].data, equals({'app_name': 'pihole', 'options': <String, dynamic>{}}));
-      expect(posts[1].path, equals(ApiEndpoints.appUpgrade));
-      expect(posts[1].data, equals({'app_name': 'pihole'}));
-      expect(posts[2].path, equals('${ApiEndpoints.app}/id/pihole/upgrade'));
+      final upgradeCalls = client.calls
+          .where((c) => c.method == TruenasRpcMethods.appUpgrade)
+          .toList();
+      expect(upgradeCalls.length, equals(2));
+      expect(upgradeCalls[0].params, equals(['pihole', <String, dynamic>{}]));
+      expect(upgradeCalls[1].params, equals(['pihole']));
     });
 
-    test('startApp and stopApp use /api/v2.0/app/start and /stop with fallback support',
+    test('startApp, stopApp, and restartApp dispatch JSON-RPC lifecycle methods',
         () async {
-      final client = _FakeTruenasHttpClient();
-      final notifier = AppsNotifier(client, jobPollInterval: Duration.zero);
+      final client = FakeTruenasRpcClient(
+        onCall: (method, params) async => null,
+      );
+      addTearDown(client.dispose);
+
+      final notifier = AppsNotifier(client);
+      addTearDown(notifier.dispose);
       await Future<void>.delayed(Duration.zero);
 
       final startRes = await notifier.startApp('plex');
       final stopRes = await notifier.stopApp('plex');
+      final restartRes = await notifier.restartApp('plex');
 
       expect(startRes.ok, isTrue);
       expect(stopRes.ok, isTrue);
+      expect(restartRes.ok, isTrue);
 
-      final posts = client.requests.where((r) => r.method == 'POST').toList();
-      expect(posts[0].path, equals(ApiEndpoints.appStart));
-      expect(posts[0].data, equals('"plex"'));
-      expect(posts[1].path, equals(ApiEndpoints.appStop));
-      expect(posts[1].data, equals('"plex"'));
+      final lifecycleCalls = client.calls
+          .where((c) =>
+              c.method == TruenasRpcMethods.appStart ||
+              c.method == TruenasRpcMethods.appStop ||
+              c.method == TruenasRpcMethods.appRestart)
+          .toList();
+      expect(lifecycleCalls.length, equals(3));
+      expect(lifecycleCalls[0].method, equals(TruenasRpcMethods.appStart));
+      expect(lifecycleCalls[0].params, equals(['plex']));
+      expect(lifecycleCalls[1].method, equals(TruenasRpcMethods.appStop));
+      expect(lifecycleCalls[1].params, equals(['plex']));
+      expect(lifecycleCalls[2].method, equals(TruenasRpcMethods.appRestart));
+      expect(lifecycleCalls[2].params, equals(['plex']));
     });
 
-    test('fetchApps enriches target version via /api/v2.0/app/upgrade_summary when missing',
+    test('fetchApps avoids N+1 app.upgrade_summary; fetchUpgradeSummary lazily enriches app',
         () async {
-      final client = _FakeTruenasHttpClient();
-      client.onGet = (path, _) async {
-        if (path == ApiEndpoints.app) {
-          return Response(
-            requestOptions: RequestOptions(path: path),
-            statusCode: 200,
-            data: [
+      final client = FakeTruenasRpcClient(
+        onCall: (method, params) async {
+          if (method == TruenasRpcMethods.appQuery) {
+            return [
               {
                 'id': 'plex',
                 'name': 'plex',
@@ -259,56 +184,68 @@ void main() {
                 'human_version': '1.40.5',
                 'upgrade_available': true,
               },
-            ],
-          );
-        }
-        return Response(requestOptions: RequestOptions(path: path), statusCode: 200, data: []);
-      };
-
-      client.onPost = (path, data) async {
-        if (path == ApiEndpoints.appUpgradeSummary) {
-          return Response(
-            requestOptions: RequestOptions(path: path),
-            statusCode: 200,
-            data: {
+            ];
+          }
+          if (method == TruenasRpcMethods.appUpgradeSummary) {
+            return {
               'latest_version': '1.0.111',
               'latest_human_version': '1.41.0',
               'upgrade_version': '1.0.111',
               'upgrade_human_version': '1.41.0',
-            },
-          );
-        }
-        return Response(requestOptions: RequestOptions(path: path), statusCode: 200);
-      };
+              'changelog': 'Bug fixes and performance improvements.',
+            };
+          }
+          return <dynamic>[];
+        },
+      );
+      addTearDown(client.dispose);
 
-      final notifier = AppsNotifier(client, jobPollInterval: Duration.zero);
+      final notifier = AppsNotifier(client);
+      addTearDown(notifier.dispose);
       await Future<void>.delayed(Duration.zero);
 
-      final apps = notifier.state.valueOrNull;
-      expect(apps, isNotNull);
-      expect(apps!.length, equals(1));
-      expect(apps.first.upgradeHumanVersion, equals('1.41.0'));
-      expect(apps.first.upgradeVersion, equals('1.0.111'));
+      // No N+1 upgrade_summary call during initial fetchApps().
+      expect(
+        client.calls.where((c) => c.method == TruenasRpcMethods.appUpgradeSummary),
+        isEmpty,
+      );
+
+      final initialApps = notifier.state.value;
+      expect(initialApps, isNotNull);
+      expect(initialApps!.length, equals(1));
+      expect(initialApps.first.upgradeHumanVersion, isNull);
+
+      // Lazy enrichment on demand.
+      final summary = await notifier.fetchUpgradeSummary('plex');
+      expect(summary, isNotNull);
+      expect(summary!.latestHumanVersion, equals('1.41.0'));
+      expect(summary.changelog, contains('Bug fixes'));
+
+      final updatedApps = notifier.state.value;
+      expect(updatedApps!.first.upgradeHumanVersion, equals('1.41.0'));
+      expect(updatedApps.first.upgradeVersion, equals('1.0.111'));
+      expect(updatedApps.first.changelog, contains('Bug fixes'));
     });
 
-    test('upgradeAllApps sequentially upgrades apps and reports mixed results', () async {
-      final client = _FakeTruenasHttpClient();
-      client.onPost = (path, data) async {
-        if (data is Map && data['app_name'] == 'broken-app') {
-          throw DioException(
-            requestOptions: RequestOptions(path: path),
-            response: Response(
-              requestOptions: RequestOptions(path: path),
-              statusCode: 500,
-              data: {'message': 'Docker pull failed'},
-            ),
-            type: DioExceptionType.badResponse,
-          );
-        }
-        return Response(requestOptions: RequestOptions(path: path), statusCode: 200);
-      };
+    test('upgradeAllApps sequentially upgrades apps and reports mixed results',
+        () async {
+      final client = FakeTruenasRpcClient(
+        onCall: (method, params) async {
+          if (method == TruenasRpcMethods.appUpgrade &&
+              params.isNotEmpty &&
+              params.first == 'broken-app') {
+            throw const TruenasRpcException(
+              code: -32000,
+              message: 'Docker pull failed',
+            );
+          }
+          return null;
+        },
+      );
+      addTearDown(client.dispose);
 
-      final notifier = AppsNotifier(client, jobPollInterval: Duration.zero);
+      final notifier = AppsNotifier(client);
+      addTearDown(notifier.dispose);
       await Future<void>.delayed(Duration.zero);
 
       final batch = await notifier.upgradeAllApps(['plex', 'broken-app']);
@@ -320,8 +257,9 @@ void main() {
       expect(batch.errors.first, contains('Docker pull failed'));
     });
 
-    test('TrueNasApp.copyWith preserves fields and overrides target upgrade version', () {
-      final app = TrueNasApp(
+    test('TrueNasApp.copyWith preserves fields and overrides target upgrade version',
+        () {
+      const app = TrueNasApp(
         id: 'plex',
         name: 'plex',
         state: 'RUNNING',

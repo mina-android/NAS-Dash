@@ -1,15 +1,18 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
+import '../../../../core/providers/aod_mode_provider.dart';
 import '../../../../core/providers/landscape_mode_provider.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/format_utils.dart';
 import '../../../auth/models/server_profile.dart';
 import '../../../auth/providers/auth_provider.dart';
+import '../../models/telemetry_models.dart';
 import '../../providers/telemetry_provider.dart';
+import 'health_summary_sheet.dart';
 
 /// True-black (#000000) OLED Always-On Display overlay shown in Landscape
-/// Dashboard mode after 30 seconds of user inactivity.
+/// Dashboard mode after inactivity, honoring user night tint and tile choices.
 class LandscapeAodOverlay extends ConsumerStatefulWidget {
   final VoidCallback onWake;
 
@@ -52,312 +55,422 @@ class _LandscapeAodOverlayState extends ConsumerState<LandscapeAodOverlay> {
     super.dispose();
   }
 
-  String _formatBytes(int bytes) {
-    if (bytes <= 0) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-    var val = bytes.toDouble();
-    var idx = 0;
-    while (val >= 1024 && idx < units.length - 1) {
-      val /= 1024;
-      idx++;
+  Color _baseTint(AodNightTint tint) {
+    switch (tint) {
+      case AodNightTint.neutral:
+        return Colors.white;
+      case AodNightTint.amber:
+        return const Color(0xFFFFB74D);
+      case AodNightTint.red:
+        return const Color(0xFFFF6E6E);
     }
-    return '${val.toStringAsFixed(val >= 10 ? 1 : 2)} ${units[idx]}';
   }
 
-  String _formatRate(double kbps) {
-    if (kbps < 1000) return '${kbps.toStringAsFixed(0)} Kb/s';
-    final mbps = kbps / 1000.0;
-    if (mbps < 1000) return '${mbps.toStringAsFixed(1)} Mb/s';
-    return '${(mbps / 1000.0).toStringAsFixed(2)} Gb/s';
+  Color _statusDotColor(HealthLevel level, AodNightTint tint) {
+    if (tint == AodNightTint.red) {
+      return _baseTint(tint).withValues(alpha: level == HealthLevel.critical ? 0.9 : 0.6);
+    }
+    return healthLevelColor(level).withValues(alpha: 0.78);
   }
 
   @override
   Widget build(BuildContext context) {
-    final telemetry = ref.watch(telemetryProvider).valueOrNull;
+    final telemetry = ref.watch(telemetryProvider).value;
     final deviceStatus = ref.watch(deviceTelemetryProvider);
     final activeServer = ref.watch(activeServerProvider);
+    final aodState = ref.watch(aodModeProvider);
+
+    final base = _baseTint(aodState.nightTint);
+    final primaryInk = base.withValues(alpha: 0.74);
+    final secondaryInk = base.withValues(alpha: 0.44);
+    final mutedInk = base.withValues(alpha: 0.28);
+    final tileFill = base.withValues(alpha: 0.025);
+    final tileBorder = base.withValues(alpha: 0.08);
+
     final routeLabel =
         activeServer?.activeRoute == ActiveRoute.vpn ? 'VPN' : 'LAN';
     final shift = _burnInShifts[_shiftIndex];
-    final dateStr = DateFormat('EEE, MMM d').format(DateTime.now());
+    final dateStr = FormatUtils.formatDayDate(DateTime.now());
+    final health = telemetry?.overallHealth ?? HealthLevel.healthy;
 
-    final ramPct = telemetry != null && telemetry.ramTotalBytes > 0
-        ? (telemetry.ramUsedBytes / telemetry.ramTotalBytes * 100)
-            .clamp(0.0, 100.0)
-        : 0.0;
+    final versionText = (telemetry != null &&
+            telemetry.systemInfo.version != FormatUtils.placeholder)
+        ? telemetry.systemInfo.version
+        : FormatUtils.placeholder;
+    final loadAvgText = (telemetry != null && telemetry.systemInfo.loadavg.isNotEmpty)
+        ? 'Load ${telemetry.systemInfo.loadavg.map((e) => e.toStringAsFixed(2)).join(', ')}'
+        : 'Load ${FormatUtils.placeholder}';
 
-    final totalRxKbps = telemetry?.networkInterfaces.fold<double>(
-          0.0,
-          (sum, iface) => sum + iface.rxKilobitsPerSec,
-        ) ??
-        0.0;
-    final totalTxKbps = telemetry?.networkInterfaces.fold<double>(
-          0.0,
-          (sum, iface) => sum + iface.txKilobitsPerSec,
-        ) ??
-        0.0;
+    final enabledTiles = aodState.enabledTiles;
+    final tileWidgets = <Widget>[];
 
-    final pools = telemetry?.pools ?? const [];
-    final onlinePools = pools
-        .where((p) => (p['status'] as String? ?? '').toUpperCase() == 'ONLINE')
-        .length;
-    final activeAlerts = telemetry?.alerts
-            .where((a) => a['dismissed'] != true)
-            .length ??
-        0;
-
-    int totalPoolSize = 0;
-    int totalPoolAllocated = 0;
-    for (final p in pools) {
-      final size = (p['size'] as num?)?.toInt() ?? 0;
-      final allocated = (p['allocated'] as num?)?.toInt() ?? 0;
-      totalPoolSize += size;
-      totalPoolAllocated += allocated;
+    if (enabledTiles.contains(AodMetricTile.cpu)) {
+      tileWidgets.add(
+        _AodTileCard(
+          icon: Icons.speed_rounded,
+          label: 'CPU',
+          primaryValue: FormatUtils.formatPercent(telemetry?.cpuUsage, decimals: 1),
+          secondaryValue: FormatUtils.formatTempC(telemetry?.cpuTemp),
+          primaryInk: primaryInk,
+          secondaryInk: secondaryInk,
+          fill: tileFill,
+          border: tileBorder,
+        ),
+      );
     }
-    final poolUsedPct = totalPoolSize > 0
-        ? (totalPoolAllocated / totalPoolSize * 100).clamp(0.0, 100.0)
-        : null;
 
-    final cleanUptime =
-        (telemetry?.systemInfo.uptime ?? '--').split('.').first.trim();
+    if (enabledTiles.contains(AodMetricTile.ram)) {
+      tileWidgets.add(
+        _AodTileCard(
+          icon: Icons.memory_rounded,
+          label: 'RAM & ARC',
+          primaryValue:
+              FormatUtils.formatPercent(telemetry?.ramUsagePercent, decimals: 1),
+          secondaryValue:
+              'ARC ${FormatUtils.formatBytes(telemetry?.arcSizeBytes)}',
+          primaryInk: primaryInk,
+          secondaryInk: secondaryInk,
+          fill: tileFill,
+          border: tileBorder,
+        ),
+      );
+    }
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: widget.onWake,
-      onPanDown: (_) => widget.onWake(),
-      child: Material(
-        color: Colors.black,
-        child: SafeArea(
-          child: AnimatedPadding(
-            duration: const Duration(milliseconds: 800),
-            curve: Curves.easeInOut,
-            padding: EdgeInsets.fromLTRB(
-              28 + shift.dx,
-              20 + shift.dy,
-              28 - shift.dx,
-              18 - shift.dy,
-            ),
-            child: Column(
-              children: [
-                Expanded(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
+    if (enabledTiles.contains(AodMetricTile.network)) {
+      tileWidgets.add(
+        _AodTileCard(
+          icon: Icons.swap_vert_rounded,
+          label: 'NETWORK',
+          primaryValue:
+              '↓ ${FormatUtils.formatByteRate(telemetry?.totalNetRxBytesPerSec)}',
+          secondaryValue:
+              '↑ ${FormatUtils.formatByteRate(telemetry?.totalNetTxBytesPerSec)}',
+          primaryInk: primaryInk,
+          secondaryInk: secondaryInk,
+          fill: tileFill,
+          border: tileBorder,
+        ),
+      );
+    }
+
+    if (enabledTiles.contains(AodMetricTile.poolUsage)) {
+      final pools = telemetry?.pools ?? const [];
+      final onlinePools = pools
+          .where((p) =>
+              p['healthy'] != false &&
+              (p['status']?.toString().toUpperCase() ?? '') == 'ONLINE')
+          .length;
+      final maxPct = telemetry?.maxPoolUsagePercent;
+      tileWidgets.add(
+        _AodTileCard(
+          icon: Icons.storage_rounded,
+          label: 'POOLS',
+          primaryValue: pools.isNotEmpty
+              ? '$onlinePools/${pools.length} OK'
+              : FormatUtils.placeholder,
+          secondaryValue: maxPct != null
+              ? 'Peak ${FormatUtils.formatPercent(maxPct, decimals: 0)}'
+              : 'No pool data',
+          primaryInk: primaryInk,
+          secondaryInk: secondaryInk,
+          accentColor: aodState.nightTint == AodNightTint.neutral &&
+                  pools.isNotEmpty &&
+                  onlinePools < pools.length
+              ? AppColors.warning.withValues(alpha: 0.78)
+              : null,
+          fill: tileFill,
+          border: tileBorder,
+        ),
+      );
+    }
+
+    if (enabledTiles.contains(AodMetricTile.maxDiskTemp)) {
+      final maxDisk = telemetry?.maxDiskTemp;
+      tileWidgets.add(
+        _AodTileCard(
+          icon: Icons.thermostat_rounded,
+          label: 'DISK TEMP',
+          primaryValue: FormatUtils.formatTempC(maxDisk),
+          secondaryValue: telemetry != null
+              ? '${telemetry.diskTemps.length} drives'
+              : FormatUtils.placeholder,
+          primaryInk: primaryInk,
+          secondaryInk: secondaryInk,
+          accentColor: aodState.nightTint == AodNightTint.neutral &&
+                  maxDisk != null &&
+                  maxDisk >= 45
+              ? (maxDisk >= 55 ? AppColors.critical : AppColors.warning)
+                  .withValues(alpha: 0.8)
+              : null,
+          fill: tileFill,
+          border: tileBorder,
+        ),
+      );
+    }
+
+    if (enabledTiles.contains(AodMetricTile.runningApps)) {
+      final totalApps = telemetry?.apps.length ?? 0;
+      final runningApps = telemetry?.runningAppsCount ?? 0;
+      tileWidgets.add(
+        _AodTileCard(
+          icon: Icons.apps_rounded,
+          label: 'APPS',
+          primaryValue: telemetry != null
+              ? '$runningApps / $totalApps'
+              : FormatUtils.placeholder,
+          secondaryValue: 'Running',
+          primaryInk: primaryInk,
+          secondaryInk: secondaryInk,
+          fill: tileFill,
+          border: tileBorder,
+        ),
+      );
+    }
+
+    return Semantics(
+      button: true,
+      label: 'Always-on display. Tap anywhere to wake.',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onWake,
+        onPanDown: (_) => widget.onWake(),
+        child: Material(
+          color: Colors.black,
+          child: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isCompactWidth = constraints.maxWidth < 680;
+                final clockFontSize = isCompactWidth ? 46.0 : 62.0;
+                final horizontalPad = isCompactWidth ? 18.0 : 28.0;
+                final colCount = tileWidgets.length <= 2
+                    ? (tileWidgets.isEmpty ? 1 : tileWidgets.length)
+                    : (isCompactWidth ? 2 : (tileWidgets.length > 4 ? 3 : 2));
+
+                return AnimatedPadding(
+                  duration: const Duration(milliseconds: 800),
+                  curve: Curves.easeInOut,
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPad + shift.dx,
+                    16 + shift.dy,
+                    horizontalPad - shift.dx,
+                    14 - shift.dy,
+                  ),
+                  child: Column(
                     children: [
-                      // Left Pane: Clock, Date, Host, Route, Phone Battery
                       Expanded(
-                        flex: 5,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
-                            Text(
-                              deviceStatus.formattedTime,
-                              style: TextStyle(
-                                fontSize: 64,
-                                height: 1.0,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -1.5,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                                color: Colors.white.withValues(alpha: 0.88),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              dateStr,
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w500,
-                                color: Colors.white.withValues(alpha: 0.58),
-                              ),
-                            ),
-                            const SizedBox(height: 22),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.healthy,
-                                    shape: BoxShape.circle,
+                            Expanded(
+                              flex: isCompactWidth ? 5 : 4,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Text(
+                                      deviceStatus.formattedTime,
+                                      style: TextStyle(
+                                        fontSize: clockFontSize,
+                                        height: 1.0,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: -1.5,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                        color: primaryInk,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  child: Text(
-                                    telemetry?.systemInfo.hostname ??
-                                        activeServer?.name ??
-                                        'TrueNAS',
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    dateStr,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                      color: Colors.white.withValues(alpha: 0.82),
+                                      fontSize: isCompactWidth ? 13.5 : 15,
+                                      fontWeight: FontWeight.w500,
+                                      color: secondaryInk,
                                     ),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: Colors.white.withValues(alpha: 0.22),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    routeLabel,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white.withValues(alpha: 0.72),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  deviceStatus.isCharging
-                                      ? Icons.battery_charging_full_rounded
-                                      : Icons.battery_std_rounded,
-                                  size: 16,
-                                  color: deviceStatus.isCharging
-                                      ? AppColors.healthy.withValues(alpha: 0.85)
-                                      : Colors.white.withValues(alpha: 0.55),
-                                ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  '${deviceStatus.batteryLevel}%',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
+                                  const SizedBox(height: 16),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 8,
+                                        height: 8,
+                                        decoration: BoxDecoration(
+                                          color: _statusDotColor(
+                                            health,
+                                            aodState.nightTint,
+                                          ),
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Text(
+                                          telemetry?.systemInfo.hostname ??
+                                              activeServer?.name ??
+                                              'TrueNAS',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                            color: primaryInk,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: tileBorder),
+                                        ),
+                                        child: Text(
+                                          routeLabel,
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700,
+                                            color: secondaryInk,
+                                          ),
+                                        ),
+                                      ),
                                     ],
-                                    color: Colors.white.withValues(alpha: 0.65),
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    versionText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: secondaryInk,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    loadAvgText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: mutedInk,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        deviceStatus.isCharging
+                                            ? Icons.battery_charging_full_rounded
+                                            : Icons.battery_std_rounded,
+                                        size: 15,
+                                        color: deviceStatus.isCharging &&
+                                                aodState.nightTint ==
+                                                    AodNightTint.neutral
+                                            ? AppColors.healthy
+                                                .withValues(alpha: 0.7)
+                                            : secondaryInk,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        deviceStatus.batteryDisplay,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                          color: secondaryInk,
+                                        ),
+                                      ),
+                                      if (telemetry != null) ...[
+                                        const SizedBox(width: 12),
+                                        Icon(
+                                          Icons.schedule_rounded,
+                                          size: 13,
+                                          color: mutedInk,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            telemetry.systemInfo.formattedUptime,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: mutedInk,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
+                            if (tileWidgets.isNotEmpty) ...[
+                              SizedBox(width: isCompactWidth ? 14 : 24),
+                              Expanded(
+                                flex: 6,
+                                child: LayoutBuilder(
+                                  builder: (context, rightConstraints) {
+                                    const spacing = 10.0;
+                                    final itemWidth =
+                                        (rightConstraints.maxWidth -
+                                                spacing * (colCount - 1)) /
+                                            colCount;
+                                    return Center(
+                                      child: Wrap(
+                                        spacing: spacing,
+                                        runSpacing: spacing,
+                                        children: tileWidgets
+                                            .map(
+                                              (t) => SizedBox(
+                                                width: itemWidth > 0
+                                                    ? itemWidth
+                                                    : rightConstraints.maxWidth,
+                                                child: t,
+                                              ),
+                                            )
+                                            .toList(),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
-                      const SizedBox(width: 24),
-                      // Right Pane: 2x3 OLED Telemetry Grid
-                      Expanded(
-                        flex: 7,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _AodMetricTile(
-                                    icon: Icons.speed_rounded,
-                                    label: 'CPU',
-                                    primaryValue: telemetry != null
-                                        ? '${telemetry.cpuUsage.toStringAsFixed(1)}%'
-                                        : '--',
-                                    secondaryValue: telemetry != null
-                                        ? '${telemetry.cpuTemp.toStringAsFixed(0)}°C'
-                                        : '--',
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: _AodMetricTile(
-                                    icon: Icons.memory_rounded,
-                                    label: 'RAM & ARC',
-                                    primaryValue: telemetry != null
-                                        ? '${ramPct.toStringAsFixed(1)}%'
-                                        : '--',
-                                    secondaryValue: telemetry != null
-                                        ? 'ARC ${_formatBytes(telemetry.arcSizeBytes)}'
-                                        : '--',
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: _AodMetricTile(
-                                    icon: Icons.storage_rounded,
-                                    label: 'POOLS',
-                                    primaryValue: pools.isNotEmpty
-                                        ? '$onlinePools/${pools.length} OK'
-                                        : '--',
-                                    secondaryValue: poolUsedPct != null
-                                        ? '${poolUsedPct.toStringAsFixed(0)}% used'
-                                        : 'No pools',
-                                    accentColor: pools.isNotEmpty &&
-                                            onlinePools == pools.length
-                                        ? AppColors.healthy.withValues(alpha: 0.85)
-                                        : AppColors.warning.withValues(alpha: 0.85),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _AodMetricTile(
-                                    icon: Icons.swap_vert_rounded,
-                                    label: 'NETWORK',
-                                    primaryValue: '↓ ${_formatRate(totalRxKbps)}',
-                                    secondaryValue: '↑ ${_formatRate(totalTxKbps)}',
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: _AodMetricTile(
-                                    icon: Icons.notifications_none_rounded,
-                                    label: 'ALERTS',
-                                    primaryValue: activeAlerts == 0
-                                        ? 'None'
-                                        : '$activeAlerts Active',
-                                    secondaryValue: activeAlerts == 0
-                                        ? 'System nominal'
-                                        : 'Tap to inspect',
-                                    accentColor: activeAlerts > 0
-                                        ? AppColors.warning.withValues(alpha: 0.9)
-                                        : null,
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: _AodMetricTile(
-                                    icon: Icons.schedule_rounded,
-                                    label: 'UPTIME',
-                                    primaryValue: cleanUptime,
-                                    secondaryValue: 'TrueNAS SCALE',
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
+                      Text(
+                        'Tap anywhere to wake',
+                        style: TextStyle(
+                          fontSize: 11,
+                          letterSpacing: 0.4,
+                          color: mutedInk,
                         ),
                       ),
                     ],
                   ),
-                ),
-                Text(
-                  'Tap anywhere to wake',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    letterSpacing: 0.4,
-                    color: Colors.white.withValues(alpha: 0.32),
-                  ),
-                ),
-              ],
+                );
+              },
             ),
           ),
         ),
@@ -366,32 +479,37 @@ class _LandscapeAodOverlayState extends ConsumerState<LandscapeAodOverlay> {
   }
 }
 
-class _AodMetricTile extends StatelessWidget {
+class _AodTileCard extends StatelessWidget {
   final IconData icon;
   final String label;
   final String primaryValue;
   final String secondaryValue;
+  final Color primaryInk;
+  final Color secondaryInk;
   final Color? accentColor;
+  final Color fill;
+  final Color border;
 
-  const _AodMetricTile({
+  const _AodTileCard({
     required this.icon,
     required this.label,
     required this.primaryValue,
     required this.secondaryValue,
+    required this.primaryInk,
+    required this.secondaryInk,
     this.accentColor,
+    required this.fill,
+    required this.border,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.035),
+        color: fill,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.1),
-          width: 1,
-        ),
+        border: Border.all(color: border, width: 1),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -399,43 +517,44 @@ class _AodMetricTile extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(
-                icon,
-                size: 14,
-                color: Colors.white.withValues(alpha: 0.48),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.7,
-                  color: Colors.white.withValues(alpha: 0.48),
+              Icon(icon, size: 13, color: secondaryInk),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                    color: secondaryInk,
+                  ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
             primaryValue,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 18,
+              fontSize: 17,
               fontWeight: FontWeight.w700,
               fontFeatures: const [FontFeature.tabularFigures()],
-              color: accentColor ?? Colors.white.withValues(alpha: 0.86),
+              color: accentColor ?? primaryInk,
             ),
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: 2),
           Text(
             secondaryValue,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11.5,
-              color: Colors.white.withValues(alpha: 0.52),
+              fontSize: 11,
+              color: secondaryInk,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],

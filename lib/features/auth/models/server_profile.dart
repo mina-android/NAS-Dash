@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../../core/constants/api_endpoints.dart';
 
 enum AuthType {
   apiKey,
@@ -15,14 +16,13 @@ class ServerProfile {
   final String name;
   final String primaryHost; // LAN host, e.g. 192.168.1.11 or https://192.168.1.11
   final String? secondaryHost; // VPN host, e.g. 100.102.141.91
+  final bool useSecondaryAsFallback;
   final AuthType authType;
   final String? username;
   final String? apiKey;
   final String? password;
-  final String? smbUsername;
-  final String? smbPassword;
-  final String? smbDomain;
   final bool allowSelfSigned;
+  final String? pinnedCertSha256;
   final ActiveRoute activeRoute;
   final String? wolMacAddress;
   final String? wolBroadcastAddress;
@@ -33,63 +33,148 @@ class ServerProfile {
     required this.name,
     required this.primaryHost,
     this.secondaryHost,
+    this.useSecondaryAsFallback = true,
     required this.authType,
     this.username,
     this.apiKey,
     this.password,
-    this.smbUsername,
-    this.smbPassword,
-    this.smbDomain,
     this.allowSelfSigned = true,
+    this.pinnedCertSha256,
     this.activeRoute = ActiveRoute.lan,
     this.wolMacAddress,
     this.wolBroadcastAddress,
     this.wolPort = 9,
   });
 
-  bool get hasWolMac => wolMacAddress != null && wolMacAddress!.trim().isNotEmpty;
+  bool get hasWolMac =>
+      wolMacAddress != null && wolMacAddress!.trim().isNotEmpty;
 
-  String get currentHost => activeRoute == ActiveRoute.lan
-      ? primaryHost
-      : (secondaryHost?.isNotEmpty == true ? secondaryHost! : primaryHost);
+  bool get hasSecondaryHost =>
+      secondaryHost != null && secondaryHost!.trim().isNotEmpty;
 
-  String get normalizedHttpUrl {
-    var host = currentHost.trim();
-    if (!host.startsWith('http://') && !host.startsWith('https://')) {
-      // Default to HTTPS for security and TrueNAS API key preservation
+  /// Returns `true` if [input] explicitly specifies an insecure `http://` or
+  /// `ws://` scheme.
+  static bool isInsecureHttp(String input) {
+    final lower = input.trim().toLowerCase();
+    return lower.startsWith('http://') || lower.startsWith('ws://');
+  }
+
+  /// Normalizes any host or URL input into a strict `https://` base URL with
+  /// no trailing slash.
+  static String enforceHttps(String raw) {
+    var host = raw.trim();
+    if (host.isEmpty) return '';
+
+    final lower = host.toLowerCase();
+    if (lower.startsWith('http://')) {
+      host = 'https://${host.substring(7)}';
+    } else if (lower.startsWith('ws://')) {
+      host = 'https://${host.substring(5)}';
+    } else if (lower.startsWith('wss://')) {
+      host = 'https://${host.substring(6)}';
+    } else if (!lower.startsWith('https://')) {
       host = 'https://$host';
     }
-    return host.endsWith('/') ? host.substring(0, host.length - 1) : host;
-  }
 
-  String get normalizedWsUrl {
-    var url = normalizedHttpUrl;
-    if (url.startsWith('https://')) {
-      url = 'wss://${url.substring(8)}';
-    } else if (url.startsWith('http://')) {
-      url = 'ws://${url.substring(7)}';
+    while (host.endsWith('/')) {
+      host = host.substring(0, host.length - 1);
     }
-    return '$url/api/current';
+    return host;
   }
 
-  String get smbHost {
-    final uri = Uri.tryParse(normalizedHttpUrl);
-    return uri?.host ?? currentHost.replaceAll('http://', '').replaceAll('https://', '').split('/')[0];
+  String hostForRoute(ActiveRoute route) {
+    if (route == ActiveRoute.vpn && hasSecondaryHost) {
+      return secondaryHost!.trim();
+    }
+    return primaryHost.trim();
   }
+
+  String get currentHost => hostForRoute(activeRoute);
+
+  /// Strict `https://` base URL for [route] (never `http://`).
+  String httpUrlForRoute(ActiveRoute route) => enforceHttps(hostForRoute(route));
+
+  /// Strict `https://` base URL for the active route (used for web portal URL
+  /// rewriting and display).
+  String get normalizedHttpUrl => httpUrlForRoute(activeRoute);
+
+  /// Strict `wss://<host>[:port]/api/current` URL for [route].
+  String wsUrlForRoute(ActiveRoute route) {
+    final httpsUrl = httpUrlForRoute(route);
+    final uri = Uri.tryParse(httpsUrl);
+    if (uri != null && uri.host.isNotEmpty) {
+      final formattedHost = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+      final portPart = uri.hasPort ? ':${uri.port}' : '';
+      return 'wss://$formattedHost$portPart${TruenasRpcMethods.wsApiPath}';
+    }
+    final stripped = httpsUrl.startsWith('https://')
+        ? httpsUrl.substring(8)
+        : httpsUrl;
+    return 'wss://$stripped${TruenasRpcMethods.wsApiPath}';
+  }
+
+  /// Strict `wss://<host>[:port]/api/current` URL for the active route.
+  String get normalizedWsUrl => wsUrlForRoute(activeRoute);
+
+  /// Returns just the hostname/IP for TLS `badCertificateCallback` scoping.
+  String hostNameForRoute(ActiveRoute route) {
+    final uri = Uri.tryParse(httpUrlForRoute(route));
+    if (uri != null && uri.host.isNotEmpty) {
+      return uri.host;
+    }
+    return hostForRoute(route)
+        .replaceFirst(RegExp(r'^https?://', caseSensitive: false), '')
+        .replaceFirst(RegExp(r'^wss?://', caseSensitive: false), '')
+        .split('/')
+        .first
+        .split(':')
+        .first;
+  }
+
+  /// Compares only connection-target fields (ignoring display name, WoL fields,
+  /// and active route) so benign metadata updates do not tear down sockets or
+  /// connection state machines.
+  bool sameConnectionTarget(ServerProfile other) {
+    return id == other.id &&
+        primaryHost == other.primaryHost &&
+        secondaryHost == other.secondaryHost &&
+        useSecondaryAsFallback == other.useSecondaryAsFallback &&
+        authType == other.authType &&
+        apiKey == other.apiKey &&
+        username == other.username &&
+        password == other.password &&
+        allowSelfSigned == other.allowSelfSigned &&
+        pinnedCertSha256 == other.pinnedCertSha256;
+  }
+
+  /// Record key suitable for Riverpod `.select(...)` on connection target only.
+  Object get connectionTargetKey => (
+        id,
+        primaryHost,
+        secondaryHost,
+        useSecondaryAsFallback,
+        authType,
+        apiKey,
+        username,
+        password,
+        allowSelfSigned,
+        pinnedCertSha256,
+      );
 
   ServerProfile copyWith({
     String? id,
     String? name,
     String? primaryHost,
     String? secondaryHost,
+    bool clearSecondaryHost = false,
+    bool? useSecondaryAsFallback,
     AuthType? authType,
     String? username,
     String? apiKey,
     String? password,
-    String? smbUsername,
-    String? smbPassword,
-    String? smbDomain,
     bool? allowSelfSigned,
+    String? pinnedCertSha256,
+    bool clearPinnedCert = false,
     ActiveRoute? activeRoute,
     String? wolMacAddress,
     String? wolBroadcastAddress,
@@ -99,15 +184,18 @@ class ServerProfile {
       id: id ?? this.id,
       name: name ?? this.name,
       primaryHost: primaryHost ?? this.primaryHost,
-      secondaryHost: secondaryHost ?? this.secondaryHost,
+      secondaryHost:
+          clearSecondaryHost ? null : (secondaryHost ?? this.secondaryHost),
+      useSecondaryAsFallback:
+          useSecondaryAsFallback ?? this.useSecondaryAsFallback,
       authType: authType ?? this.authType,
       username: username ?? this.username,
       apiKey: apiKey ?? this.apiKey,
       password: password ?? this.password,
-      smbUsername: smbUsername ?? this.smbUsername,
-      smbPassword: smbPassword ?? this.smbPassword,
-      smbDomain: smbDomain ?? this.smbDomain,
       allowSelfSigned: allowSelfSigned ?? this.allowSelfSigned,
+      pinnedCertSha256: clearPinnedCert
+          ? null
+          : (pinnedCertSha256 ?? this.pinnedCertSha256),
       activeRoute: activeRoute ?? this.activeRoute,
       wolMacAddress: wolMacAddress ?? this.wolMacAddress,
       wolBroadcastAddress: wolBroadcastAddress ?? this.wolBroadcastAddress,
@@ -121,14 +209,13 @@ class ServerProfile {
       'name': name,
       'primaryHost': primaryHost,
       'secondaryHost': secondaryHost,
+      'useSecondaryAsFallback': useSecondaryAsFallback,
       'authType': authType.index,
       'username': username,
       'apiKey': apiKey,
       'password': password,
-      'smbUsername': smbUsername,
-      'smbPassword': smbPassword,
-      'smbDomain': smbDomain,
       'allowSelfSigned': allowSelfSigned,
+      'pinnedCertSha256': pinnedCertSha256,
       'activeRoute': activeRoute.index,
       'wolMacAddress': wolMacAddress,
       'wolBroadcastAddress': wolBroadcastAddress,
@@ -136,22 +223,30 @@ class ServerProfile {
     };
   }
 
+  Map<String, dynamic> toJsonMap() => toMap();
+
   factory ServerProfile.fromMap(Map<String, dynamic> map) {
     final parsedPort = (map['wolPort'] as num?)?.toInt();
+    final rawAuthIndex = (map['authType'] as num?)?.toInt() ?? 0;
+    final rawRouteIndex = (map['activeRoute'] as num?)?.toInt() ?? 0;
+    final rawPin = map['pinnedCertSha256'] as String?;
+
     return ServerProfile(
-      id: map['id'] ?? '',
-      name: map['name'] ?? '',
-      primaryHost: map['primaryHost'] ?? '',
-      secondaryHost: map['secondaryHost'],
-      authType: AuthType.values[map['authType'] ?? 0],
-      username: map['username'],
-      apiKey: map['apiKey'],
-      password: map['password'],
-      smbUsername: map['smbUsername'],
-      smbPassword: map['smbPassword'],
-      smbDomain: map['smbDomain'],
-      allowSelfSigned: map['allowSelfSigned'] ?? true,
-      activeRoute: ActiveRoute.values[map['activeRoute'] ?? 0],
+      id: map['id']?.toString() ?? '',
+      name: map['name']?.toString() ?? '',
+      primaryHost: map['primaryHost']?.toString() ?? '',
+      secondaryHost: map['secondaryHost'] as String?,
+      useSecondaryAsFallback: map['useSecondaryAsFallback'] as bool? ?? true,
+      authType: AuthType
+          .values[rawAuthIndex.clamp(0, AuthType.values.length - 1)],
+      username: map['username'] as String?,
+      apiKey: map['apiKey'] as String?,
+      password: map['password'] as String?,
+      allowSelfSigned: map['allowSelfSigned'] as bool? ?? true,
+      pinnedCertSha256:
+          (rawPin != null && rawPin.trim().isNotEmpty) ? rawPin.trim() : null,
+      activeRoute: ActiveRoute
+          .values[rawRouteIndex.clamp(0, ActiveRoute.values.length - 1)],
       wolMacAddress: map['wolMacAddress'] as String?,
       wolBroadcastAddress: map['wolBroadcastAddress'] as String?,
       wolPort: (parsedPort != null && parsedPort >= 1 && parsedPort <= 65535)
@@ -161,5 +256,9 @@ class ServerProfile {
   }
 
   String toJson() => json.encode(toMap());
-  factory ServerProfile.fromJson(String source) => ServerProfile.fromMap(json.decode(source));
+
+  factory ServerProfile.fromJson(String source) {
+    final decoded = json.decode(source);
+    return ServerProfile.fromMap(Map<String, dynamic>.from(decoded as Map));
+  }
 }

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'app_colors.dart';
 
@@ -34,16 +34,19 @@ class AppTheme {
     final isDark = brightness == Brightness.dark;
 
     // Use Material You dynamic surface container roles
-    final backgroundColor = isDark ? colorScheme.surface : colorScheme.surface;
+    final backgroundColor = colorScheme.surface;
     final cardColor = isDark
         ? colorScheme.surfaceContainerLow
         : colorScheme.surfaceContainerLowest;
 
-    // Base Space Grotesk text theme
+    // Build Space Grotesk text theme once and reuse its styles across component themes
     final baseTextTheme = isDark
         ? Typography.material2021().white
         : Typography.material2021().black;
     final spaceGroteskTheme = GoogleFonts.spaceGroteskTextTheme(baseTextTheme);
+    final baseTitleStyle = spaceGroteskTheme.titleLarge ?? const TextStyle();
+    final baseLabelMdStyle = spaceGroteskTheme.labelMedium ?? const TextStyle();
+    final baseLabelLgStyle = spaceGroteskTheme.labelLarge ?? const TextStyle();
 
     return ThemeData(
       useMaterial3: true,
@@ -56,7 +59,7 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         centerTitle: false,
-        titleTextStyle: GoogleFonts.spaceGrotesk(
+        titleTextStyle: baseTitleStyle.copyWith(
           color: colorScheme.onSurface,
           fontSize: 20,
           fontWeight: FontWeight.w700,
@@ -86,13 +89,13 @@ class AppTheme {
         indicatorColor: colorScheme.primary.withValues(alpha: 0.18),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return GoogleFonts.spaceGrotesk(
+            return baseLabelMdStyle.copyWith(
               fontSize: 12,
               fontWeight: FontWeight.w700,
               color: colorScheme.primary,
             );
           }
-          return GoogleFonts.spaceGrotesk(
+          return baseLabelMdStyle.copyWith(
             fontSize: 12,
             fontWeight: FontWeight.w500,
             color: colorScheme.onSurfaceVariant,
@@ -137,7 +140,10 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(cornerRadiusMd),
           ),
-          textStyle: GoogleFonts.spaceGrotesk(fontSize: 15, fontWeight: FontWeight.w600),
+          textStyle: baseLabelLgStyle.copyWith(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -148,7 +154,10 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(cornerRadiusMd),
           ),
-          textStyle: GoogleFonts.spaceGrotesk(fontSize: 14, fontWeight: FontWeight.w600),
+          textStyle: baseLabelLgStyle.copyWith(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
@@ -156,7 +165,10 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(cornerRadiusMd),
           ),
-          textStyle: GoogleFonts.spaceGrotesk(fontSize: 15, fontWeight: FontWeight.w600),
+          textStyle: baseLabelLgStyle.copyWith(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
@@ -164,7 +176,10 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(cornerRadiusMd),
           ),
-          textStyle: GoogleFonts.spaceGrotesk(fontSize: 14, fontWeight: FontWeight.w600),
+          textStyle: baseLabelLgStyle.copyWith(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
       dialogTheme: DialogThemeData(
@@ -176,9 +191,8 @@ class AppTheme {
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: isDark
-            ? colorScheme.surfaceContainer
-            : colorScheme.surfaceContainerLowest,
+        backgroundColor: colorScheme.surfaceContainer,
+        modalBackgroundColor: colorScheme.surfaceContainer,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(cornerRadiusXl)),
         ),

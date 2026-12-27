@@ -1,29 +1,19 @@
-import 'dart:io';
 import 'dart:ui';
 import 'package:dynamic_color/dynamic_color.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:workmanager/workmanager.dart';
 import 'app_shell.dart';
-import 'core/network/truenas_ws_client.dart';
+import 'core/network/truenas_rpc_client.dart';
 import 'core/services/background_alert_worker.dart';
 import 'core/services/notification_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_provider.dart';
 
-class _TrueNasHttpOverrides extends HttpOverrides {
-  @override
-  HttpClient createHttpClient(SecurityContext? context) {
-    return super.createHttpClient(context)
-      ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
-  }
-}
-
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  HttpOverrides.global = _TrueNasHttpOverrides();
 
-  // Setup Global Error Handlers to prevent silent black screen crashes
+  // Setup global error handlers to prevent silent black screen crashes.
   FlutterError.onError = (FlutterErrorDetails details) {
     FlutterError.presentError(details);
     debugPrint('FlutterError: ${details.exceptionAsString()}');
@@ -31,34 +21,55 @@ void main() async {
 
   PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
     debugPrint('Uncaught Platform error: $error\n$stack');
-    return true; // Mark as handled
+    return true;
   };
 
-  // Safe global fallback widget for render exceptions
+  // Safe, theme-neutral fallback widget for render exceptions.
   ErrorWidget.builder = (FlutterErrorDetails errorDetails) {
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.warning_amber_rounded, size: 54, color: Colors.amber),
-                const SizedBox(height: 16),
-                const Text(
-                  'Something went wrong',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  errorDetails.exceptionAsString(),
-                  textAlign: TextAlign.center,
-                  maxLines: 4,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-              ],
+    final brightness = PlatformDispatcher.instance.platformBrightness;
+    final colorScheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF4F5D75),
+      brightness: brightness,
+    );
+
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: Material(
+        color: colorScheme.surface,
+        child: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 48,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Something went wrong',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    errorDetails.exceptionAsString(),
+                    textAlign: TextAlign.center,
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -66,7 +77,7 @@ void main() async {
     );
   };
 
-  // Asynchronously initialize background services without blocking UI startup
+  // Asynchronously initialize background services without blocking UI startup.
   _initBackgroundServices();
 
   runApp(
@@ -76,7 +87,7 @@ void main() async {
   );
 }
 
-void _initBackgroundServices() async {
+Future<void> _initBackgroundServices() async {
   try {
     await NotificationService.instance.initialize();
   } catch (e) {
@@ -84,16 +95,15 @@ void _initBackgroundServices() async {
   }
 
   try {
-    Workmanager().initialize(
-      callbackDispatcher,
-      isInDebugMode: false,
-    );
-    Workmanager().registerPeriodicTask(
+    await Workmanager().initialize(callbackDispatcher);
+    await Workmanager().registerPeriodicTask(
       kAlertCheckPeriodicTask,
       'alertCheckPeriodicTask',
       frequency: const Duration(minutes: 15),
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
       constraints: Constraints(
         networkType: NetworkType.connected,
+        requiresBatteryNotLow: true,
       ),
     );
   } catch (e) {
@@ -106,8 +116,8 @@ class NasDashApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // Eagerly connect WebSocket for foreground alerts
-    ref.watch(truenasWsClientProvider);
+    // Eagerly maintain encrypted JSON-RPC 2.0 WebSocket client for foreground alerts/telemetry.
+    ref.watch(truenasRpcClientProvider);
     final themeSettings = ref.watch(themeSettingsProvider);
 
     return DynamicColorBuilder(

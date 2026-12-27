@@ -1,5 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/format_utils.dart';
+import '../../../../core/widgets/app_modal_sheet.dart';
+import '../../../../core/widgets/state_views.dart';
 import '../../../system/providers/system_provider.dart';
 
 class ActiveJobsSheet extends StatefulWidget {
@@ -13,7 +16,9 @@ class ActiveJobsSheet extends StatefulWidget {
 
 class _ActiveJobsSheetState extends State<ActiveJobsSheet> {
   bool _loading = true;
-  List<Map<String, dynamic>> _jobs = [];
+  String? _error;
+  int? _abortingJobId;
+  List<Map<String, dynamic>> _jobs = const [];
 
   @override
   void initState() {
@@ -22,197 +27,228 @@ class _ActiveJobsSheetState extends State<ActiveJobsSheet> {
   }
 
   Future<void> _loadJobs() async {
-    setState(() => _loading = true);
-    final jobs = await widget.systemNotifier.fetchActiveJobs();
-    if (!mounted) return;
     setState(() {
-      _loading = false;
-      _jobs = jobs;
+      _loading = true;
+      _error = null;
     });
+    try {
+      final jobs = await widget.systemNotifier.fetchActiveJobs();
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _jobs = jobs;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Failed to load background jobs: $e';
+      });
+    }
+  }
+
+  Future<void> _abortJob(int id) async {
+    if (_abortingJobId != null) return;
+    setState(() => _abortingJobId = id);
+    try {
+      final ok = await widget.systemNotifier.abortJob(id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(ok ? 'Abort requested for job #$id' : 'Failed to abort job #$id'),
+          backgroundColor: ok ? AppColors.healthy : AppColors.critical,
+        ),
+      );
+      await _loadJobs();
+    } finally {
+      if (mounted) {
+        setState(() => _abortingJobId = null);
+      }
+    }
+  }
+
+  Color _stateColor(String state, ColorScheme colorScheme) {
+    switch (state.toUpperCase()) {
+      case 'RUNNING':
+        return colorScheme.primary;
+      case 'SUCCESS':
+        return AppColors.healthy;
+      case 'FAILED':
+      case 'ABORTED':
+        return AppColors.critical;
+      default:
+        return AppColors.warning;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final colorScheme = Theme.of(context).colorScheme;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.scaffoldBackgroundColor,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(context).viewInsets.bottom + 24),
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.75,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                color: colorScheme.outlineVariant.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(2),
-              ),
+    return AppModalSheet(
+      title: 'Active Jobs & Tasks',
+      subtitle: 'Live background jobs running or queued in TrueNAS middleware',
+      icon: Icons.pending_actions_rounded,
+      contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      actions: [
+        IconButton(
+          tooltip: 'Refresh jobs',
+          icon: const Icon(Icons.refresh_rounded, size: 20),
+          color: colorScheme.onSurfaceVariant,
+          onPressed: _loading ? null : _loadJobs,
+        ),
+      ],
+      child: _buildBody(colorScheme),
+    );
+  }
+
+  Widget _buildBody(ColorScheme colorScheme) {
+    if (_loading) {
+      return const SkeletonList(
+        itemCount: 3,
+        linesPerCard: 2,
+        showLeading: false,
+        shrinkWrap: true,
+        padding: EdgeInsets.symmetric(vertical: 4),
+      );
+    }
+
+    if (_error != null) {
+      return AppErrorState(
+        title: 'Unable to load jobs',
+        message: _error,
+        onRetry: _loadJobs,
+        padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+      );
+    }
+
+    if (_jobs.isEmpty) {
+      return AppEmptyState(
+        icon: Icons.task_alt_rounded,
+        title: 'No background jobs',
+        subtitle: 'No jobs are currently running or recently finished.',
+        actionLabel: 'Refresh',
+        actionIcon: Icons.refresh_rounded,
+        onAction: _loadJobs,
+        padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+      );
+    }
+
+    return ListView.separated(
+      shrinkWrap: true,
+      itemCount: _jobs.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (context, index) {
+        final job = _jobs[index];
+        final id = (job['id'] as num?)?.toInt() ?? 0;
+        final method = job['method']?.toString() ?? 'system.job';
+        final state = job['state']?.toString().toUpperCase() ?? 'SUCCESS';
+        final progress = job['progress'] is Map
+            ? Map<String, dynamic>.from(job['progress'] as Map)
+            : null;
+        final rawPercent = (progress?['percent'] as num?)?.toDouble();
+        final percent = rawPercent ?? (state == 'SUCCESS' ? 100.0 : 0.0);
+        final desc = progress?['description']?.toString() ??
+            job['description']?.toString() ??
+            '';
+        final isRunning = state == 'RUNNING';
+        final badgeColor = _stateColor(state, colorScheme);
+        final isAborting = _abortingJobId == id;
+
+        return Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isRunning
+                  ? colorScheme.primary.withValues(alpha: 0.35)
+                  : colorScheme.outlineVariant.withValues(alpha: 0.3),
             ),
           ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  Icon(Icons.pending_actions_rounded, color: colorScheme.primary, size: 22),
+                  Expanded(
+                    child: Text(
+                      id > 0 ? '#$id • $method' : method,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
                   const SizedBox(width: 8),
-                  Text(
-                    'Active Jobs & Tasks',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: colorScheme.onSurface,
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      state,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: badgeColor,
+                      ),
                     ),
                   ),
                 ],
               ),
+              if (desc.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  desc,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
+                ),
+              ],
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: (isRunning && percent <= 0)
+                      ? null
+                      : (percent / 100).clamp(0.0, 1.0),
+                  backgroundColor: colorScheme.surfaceContainerHighest,
+                  valueColor: AlwaysStoppedAnimation(badgeColor),
+                  minHeight: 6,
+                ),
+              ),
+              const SizedBox(height: 6),
               Row(
                 children: [
-                  IconButton(
-                    icon: const Icon(Icons.refresh, size: 20),
-                    onPressed: _loadJobs,
+                  Expanded(
+                    child: Text(
+                      'Progress: ${FormatUtils.formatPercent(percent)}',
+                      style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
+                    ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 20),
-                    onPressed: () => Navigator.pop(context),
-                  ),
+                  if (isRunning && id > 0)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: isAborting ? null : () => _abortJob(id),
+                      child: Text(
+                        isAborting ? 'Aborting...' : 'Abort Task',
+                        style: const TextStyle(color: AppColors.critical, fontSize: 11),
+                      ),
+                    ),
                 ],
               ),
             ],
           ),
-          Text(
-            'Live background jobs running or queued in TrueNAS middleware',
-            style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 12),
-          const Divider(),
-          const SizedBox(height: 6),
-          Expanded(
-            child: _loading
-                ? Center(child: CircularProgressIndicator(color: colorScheme.primary))
-                : _jobs.isEmpty
-                    ? Center(
-                        child: Text(
-                          'No background jobs currently running or recently finished.',
-                          style: TextStyle(color: colorScheme.onSurfaceVariant),
-                        ),
-                      )
-                    : ListView.separated(
-                        itemCount: _jobs.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
-                        itemBuilder: (context, index) {
-                          final job = _jobs[index];
-                          final id = (job['id'] as num?)?.toInt() ?? 0;
-                          final method = job['method'] as String? ?? 'system.job';
-                          final state = job['state'] as String? ?? 'SUCCESS';
-                          final progress = job['progress'] as Map<String, dynamic>?;
-                          final percent = (progress?['percent'] as num?)?.toDouble() ?? (state == 'SUCCESS' ? 100.0 : 0.0);
-                          final desc = progress?['description'] as String? ?? job['description'] as String? ?? '';
-                          final isRunning = state == 'RUNNING';
-
-                          return Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: isRunning ? colorScheme.primary.withValues(alpha: 0.3) : colorScheme.outlineVariant.withValues(alpha: 0.3),
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        method,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          color: colorScheme.onSurface,
-                                        ),
-                                      ),
-                                    ),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: (isRunning
-                                                ? colorScheme.primary
-                                                : (state == 'SUCCESS' ? AppColors.healthy : AppColors.warning))
-                                            .withValues(alpha: 0.15),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        state,
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
-                                          color: isRunning
-                                              ? colorScheme.primary
-                                              : (state == 'SUCCESS' ? AppColors.healthy : AppColors.warning),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                if (desc.isNotEmpty) ...[
-                                  const SizedBox(height: 4),
-                                  Text(desc, style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant)),
-                                ],
-                                const SizedBox(height: 8),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: LinearProgressIndicator(
-                                    value: (percent / 100).clamp(0.0, 1.0),
-                                    backgroundColor: colorScheme.surfaceContainerHighest,
-                                    valueColor: AlwaysStoppedAnimation(isRunning ? colorScheme.primary : AppColors.healthy),
-                                    minHeight: 6,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text('Progress: ${percent.toStringAsFixed(1)}%', style: TextStyle(fontSize: 10, color: colorScheme.onSurfaceVariant)),
-                                    if (isRunning)
-                                      TextButton(
-                                        style: TextButton.styleFrom(
-                                          visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
-                                        ),
-                                        onPressed: () async {
-                                          final ok = await widget.systemNotifier.abortJob(id);
-                                          if (context.mounted) {
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(content: Text(ok ? 'Abort requested' : 'Failed to abort job')),
-                                            );
-                                            _loadJobs();
-                                          }
-                                        },
-                                        child: const Text('Abort Task', style: TextStyle(color: AppColors.critical, fontSize: 11)),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

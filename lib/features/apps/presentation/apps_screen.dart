@@ -1,16 +1,16 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../../core/providers/landscape_mode_provider.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/frosted_app_bar.dart';
 import '../../../core/widgets/glass_card.dart';
 import '../../../core/widgets/refresh_action_button.dart';
-import '../../../core/widgets/responsive_two_column_grid.dart';
+import '../../../core/widgets/state_views.dart';
 import '../../auth/models/server_profile.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../models/app_model.dart';
 import '../providers/apps_provider.dart';
+import 'widgets/app_detail_sheet.dart';
 import 'widgets/app_icon_widget.dart';
 
 enum AppFilterMode { all, running, stopped, updates }
@@ -47,8 +47,40 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
       if (!matchesFilter) return false;
       if (query.isEmpty) return true;
       return app.name.toLowerCase().contains(query) ||
-          app.humanVersion.toLowerCase().contains(query);
+          app.humanVersion.toLowerCase().contains(query) ||
+          (app.description?.toLowerCase().contains(query) ?? false);
     }).toList();
+  }
+
+  Future<bool> _confirmUpgradeAll(List<TrueNasApp> upgradeableApps) async {
+    final previewNames = upgradeableApps.take(6).map((a) => a.name).join(', ');
+    final extra = upgradeableApps.length > 6
+        ? ' and ${upgradeableApps.length - 6} more'
+        : '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Upgrade ${upgradeableApps.length} apps?'),
+        content: Text(
+          'This will sequentially upgrade: $previewNames$extra. Each app will briefly restart during its update.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.warning,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Upgrade All'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
   }
 
   Widget _buildFilterHeader(
@@ -93,7 +125,8 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
               borderRadius: BorderRadius.circular(16),
               borderSide: BorderSide.none,
             ),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             isDense: true,
           ),
           style: const TextStyle(fontSize: 13),
@@ -148,6 +181,7 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
                     ),
                   ),
                   backgroundColor: AppColors.warning,
+                  disabledColor: AppColors.warning.withValues(alpha: 0.55),
                   side: BorderSide.none,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -156,6 +190,8 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
                   onPressed: _isBatchUpgrading
                       ? null
                       : () async {
+                          final ok = await _confirmUpgradeAll(upgradeableApps);
+                          if (!ok || !mounted) return;
                           setState(() => _isBatchUpgrading = true);
                           try {
                             final res = await notifier.upgradeAllApps(
@@ -188,21 +224,6 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
     );
   }
 
-  String _resolvePortalUrl(String rawUrl, ServerProfile? profile) {
-    if (profile == null) return rawUrl;
-    final uri = Uri.tryParse(rawUrl);
-    if (uri == null) return rawUrl;
-
-    if (profile.activeRoute == ActiveRoute.vpn &&
-        profile.secondaryHost?.isNotEmpty == true) {
-      final vpnUri = Uri.tryParse(profile.normalizedHttpUrl);
-      if (vpnUri != null) {
-        return uri.replace(host: vpnUri.host).toString();
-      }
-    }
-    return rawUrl;
-  }
-
   Widget _buildAppCard(
     BuildContext context,
     TrueNasApp app,
@@ -217,105 +238,111 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
         ? app.upgradeHumanVersion!
         : (app.upgradeVersion?.isNotEmpty == true ? app.upgradeVersion! : null);
     final isBusy = activeJob != null;
+    final isUpgrading = activeJob?.action == AppJobAction.upgrading;
+    final isRestarting = activeJob?.action == AppJobAction.restarting;
 
     return GlassCard(
+      onTap: () => showAppDetailSheet(context, app: app),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Flexible(
-                child: Row(
+              AppIconWidget(
+                app: app,
+                serverBaseUrl: activeServer?.normalizedHttpUrl,
+                size: 40,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    AppIconWidget(
-                      app: app,
-                      serverBaseUrl: activeServer?.normalizedHttpUrl,
-                      size: 40,
+                    Text(
+                      app.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: colorScheme.onSurface,
+                      ),
                     ),
-                    const SizedBox(width: 12),
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    const SizedBox(height: 2),
+                    if (app.upgradeAvailable &&
+                        nextVer != null &&
+                        nextVer != currentVer)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            app.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: colorScheme.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          if (app.upgradeAvailable &&
-                              nextVer != null &&
-                              nextVer != currentVer)
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    currentVer,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                Icon(
-                                  Icons.arrow_forward_rounded,
-                                  size: 11,
-                                  color: colorScheme.primary,
-                                ),
-                                const SizedBox(width: 4),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 5, vertical: 1),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.warning
-                                        .withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(
-                                        color: AppColors.warning
-                                            .withValues(alpha: 0.3)),
-                                  ),
-                                  child: Text(
-                                    nextVer,
-                                    style: const TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold,
-                                      color: AppColors.warning,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            )
-                          else
-                            Text(
+                          Flexible(
+                            child: Text(
                               currentVer,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 11,
                                 color: colorScheme.onSurfaceVariant,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
                             ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 11,
+                            color: colorScheme.primary,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.warning.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color:
+                                      AppColors.warning.withValues(alpha: 0.3),
+                                ),
+                              ),
+                              child: Text(
+                                nextVer,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppColors.warning,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ),
                         ],
+                      )
+                    else
+                      Text(
+                        currentVer,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colorScheme.onSurfaceVariant,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: app.isRunning
                       ? AppColors.healthy.withValues(alpha: 0.15)
@@ -341,67 +368,100 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              // Start / Stop toggle
+              // Start / Stop toggle (with confirmation on Stop)
               OutlinedButton.icon(
                 onPressed: isBusy
                     ? null
                     : () async {
+                        if (app.isRunning) {
+                          final ok = await confirmAppStop(context, app.name);
+                          if (!ok || !context.mounted) return;
+                        }
                         final result = app.isRunning
                             ? await notifier.stopApp(app.name)
                             : await notifier.startApp(app.name);
                         if (context.mounted) {
-                          final actionWord = app.isRunning ? 'Stop' : 'Start';
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                result.ok
-                                    ? '$actionWord completed'
-                                    : '$actionWord failed: ${result.errorMessage ?? 'Unknown error'}',
-                              ),
-                              backgroundColor: result.ok
-                                  ? AppColors.healthy
-                                  : AppColors.critical,
-                            ),
+                          showAppActionResultSnackBar(
+                            context,
+                            appName: app.name,
+                            actionLabel: app.isRunning ? 'Stop' : 'Start',
+                            result: result,
                           );
                         }
                       },
                 icon: Icon(
                   app.isRunning ? Icons.stop : Icons.play_arrow,
                   size: 16,
-                  color:
-                      app.isRunning ? AppColors.critical : AppColors.healthy,
+                  color: isBusy
+                      ? colorScheme.onSurfaceVariant
+                      : (app.isRunning ? AppColors.critical : AppColors.healthy),
                 ),
                 label: Text(app.isRunning ? 'Stop' : 'Start'),
               ),
 
-              // Upgrade button
+              // Restart button
+              IconButton(
+                tooltip: 'Restart ${app.name}',
+                onPressed: isBusy
+                    ? null
+                    : () async {
+                        final result = await notifier.restartApp(app.name);
+                        if (context.mounted) {
+                          showAppActionResultSnackBar(
+                            context,
+                            appName: app.name,
+                            actionLabel: 'Restart',
+                            result: result,
+                          );
+                        }
+                      },
+                icon: isRestarting
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colorScheme.primary,
+                        ),
+                      )
+                    : Icon(
+                        Icons.restart_alt_rounded,
+                        size: 20,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+              ),
+
+              // Upgrade button (with confirmation)
               if (app.upgradeAvailable)
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.warning,
+                    foregroundColor: Colors.black,
                     disabledBackgroundColor:
-                        AppColors.warning.withValues(alpha: 0.65),
+                        AppColors.warning.withValues(alpha: 0.6),
+                    disabledForegroundColor: Colors.black54,
                   ),
                   onPressed: isBusy
                       ? null
                       : () async {
+                          final ok = await confirmAppUpgrade(
+                            context,
+                            appName: app.name,
+                            currentVersion: currentVer,
+                            nextVersion: nextVer,
+                          );
+                          if (!ok || !context.mounted) return;
                           final result = await notifier.upgradeApp(app.name);
                           if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  result.ok
-                                      ? '${app.name} upgraded successfully'
-                                      : 'Upgrade failed: ${result.errorMessage ?? 'Unknown error'}',
-                                ),
-                                backgroundColor: result.ok
-                                    ? AppColors.healthy
-                                    : AppColors.critical,
-                              ),
+                            showAppActionResultSnackBar(
+                              context,
+                              appName: app.name,
+                              actionLabel: 'Upgrade',
+                              result: result,
                             );
                           }
                         },
-                  icon: (isBusy && activeJob.action == 'Upgrading')
+                  icon: isUpgrading
                       ? const SizedBox(
                           width: 14,
                           height: 14,
@@ -410,19 +470,17 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
                             color: Colors.black,
                           ),
                         )
-                      : const Icon(Icons.arrow_upward,
-                          size: 16, color: Colors.black),
+                      : const Icon(Icons.arrow_upward, size: 16),
                   label: Text(
-                    (isBusy && activeJob.action == 'Upgrading')
-                        ? (activeJob.percent != null
-                            ? 'Upgrading ${activeJob.percent!.round()}%'
+                    isUpgrading
+                        ? (activeJob?.percent != null
+                            ? 'Upgrading ${activeJob!.percent!.round()}%'
                             : 'Upgrading...')
                         : 'Upgrade',
-                    style: const TextStyle(color: Colors.black),
                   ),
                 ),
 
-              if (isBusy && activeJob.action != 'Upgrading')
+              if (isBusy && !isUpgrading && !isRestarting)
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -437,8 +495,8 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
                     const SizedBox(width: 6),
                     Text(
                       activeJob.percent != null
-                          ? '${activeJob.action} ${activeJob.percent!.round()}%'
-                          : '${activeJob.action}...',
+                          ? '${activeJob.action.label} ${activeJob.percent!.round()}%'
+                          : '${activeJob.action.label}...',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -448,21 +506,16 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
                   ],
                 ),
 
-              // Portal launcher with NetBird auto-rewriting
+              // Portal launcher with LAN & VPN host rewriting
               if (app.portalUrl != null)
                 IconButton(
                   tooltip: 'Open Web UI Portal',
-                  icon: const Icon(Icons.open_in_new,
-                      color: AppColors.primaryLight),
-                  onPressed: () async {
-                    final target =
-                        _resolvePortalUrl(app.portalUrl!, activeServer);
-                    final uri = Uri.parse(target);
-                    if (await canLaunchUrl(uri)) {
-                      await launchUrl(uri,
-                          mode: LaunchMode.externalApplication);
-                    }
-                  },
+                  icon: Icon(
+                    Icons.open_in_new,
+                    color: colorScheme.primary,
+                  ),
+                  onPressed: () =>
+                      launchAppPortal(context, app.portalUrl!, activeServer),
                 ),
             ],
           ),
@@ -478,11 +531,12 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
     final activeServer = ref.watch(activeServerProvider);
     final notifier = ref.read(appsProvider.notifier);
     final isLandscapeLocked = ref.watch(landscapeModeProvider);
-    final isLandscape =
-        isLandscapeLocked || MediaQuery.of(context).orientation == Orientation.landscape;
+    final isLandscape = isLandscapeLocked ||
+        MediaQuery.of(context).orientation == Orientation.landscape;
 
     final colorScheme = Theme.of(context).colorScheme;
-    final topPadding = MediaQuery.of(context).padding.top + kToolbarHeight + 12;
+    final appBarHeight = MediaQuery.of(context).padding.top + kToolbarHeight;
+    final topPadding = appBarHeight + 12;
     final bottomPadding = isLandscape ? 24.0 : 96.0;
 
     return Scaffold(
@@ -497,96 +551,129 @@ class _AppsScreenState extends ConsumerState<AppsScreen> {
         ],
       ),
       body: appsState.when(
-        loading: () =>
-            Center(child: CircularProgressIndicator(color: colorScheme.primary)),
-        error: (err, _) => Center(
-            child: Text('Apps Error: $err',
-                style: const TextStyle(color: AppColors.critical))),
+        loading: () => SkeletonList(
+          itemCount: 4,
+          linesPerCard: 2,
+          padding: EdgeInsets.fromLTRB(16, topPadding, 16, bottomPadding),
+        ),
+        error: (err, _) => AppErrorState(
+          title: 'Failed to load apps',
+          message: err.toString(),
+          onRetry: () => notifier.fetchApps(),
+          padding: EdgeInsets.fromLTRB(24, topPadding, 24, bottomPadding),
+        ),
         data: (apps) {
           if (apps.isEmpty) {
-            return Center(
-                child: Text('No applications installed.',
-                    style: TextStyle(color: colorScheme.onSurfaceVariant)));
+            return RefreshIndicator(
+              edgeOffset: appBarHeight,
+              onRefresh: () => notifier.fetchApps(),
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(16, topPadding + 36, 16, bottomPadding),
+                children: const [
+                  AppEmptyState(
+                    icon: Icons.apps_rounded,
+                    title: 'No applications installed',
+                    subtitle: 'Apps installed on TrueNAS will appear here.',
+                  ),
+                ],
+              ),
+            );
           }
 
           final filteredApps = _applyFilters(apps);
-          final listPadding = EdgeInsets.fromLTRB(16, 12, 16, bottomPadding);
+          final rowCount =
+              isLandscape ? (filteredApps.length + 1) ~/ 2 : filteredApps.length;
 
-          return Column(
-            children: [
-              Padding(
-                padding: EdgeInsets.fromLTRB(16, topPadding, 16, 0),
-                child: _buildFilterHeader(apps, notifier, colorScheme),
-              ),
-              Expanded(
-                child: filteredApps.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
+          return RefreshIndicator(
+            edgeOffset: appBarHeight,
+            onRefresh: () => notifier.fetchApps(),
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(16, topPadding, 16, 12),
+                  sliver: SliverToBoxAdapter(
+                    child: _buildFilterHeader(apps, notifier, colorScheme),
+                  ),
+                ),
+                if (filteredApps.isEmpty)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(16, 24, 16, bottomPadding),
+                    sliver: SliverToBoxAdapter(
+                      child: AppEmptyState(
+                        icon: Icons.search_off_rounded,
+                        title: 'No apps match your filter',
+                        subtitle: 'Try clearing your search or changing filters.',
+                        actionLabel: 'Clear filters',
+                        actionIcon: Icons.clear_rounded,
+                        onAction: () {
+                          _searchController.clear();
+                          setState(() {
+                            _searchQuery = '';
+                            _filterMode = AppFilterMode.all;
+                          });
+                        },
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(16, 0, 16, bottomPadding),
+                    sliver: SliverList.separated(
+                      itemCount: rowCount,
+                      separatorBuilder: (_, _) => const SizedBox(height: 12),
+                      itemBuilder: (context, rowIndex) {
+                        if (!isLandscape) {
+                          final app = filteredApps[rowIndex];
+                          return _buildAppCard(
+                            context,
+                            app,
+                            activeServer,
+                            notifier,
+                            colorScheme,
+                            activeJobs[app.name],
+                          );
+                        }
+                        final leftIndex = rowIndex * 2;
+                        final rightIndex = leftIndex + 1;
+                        final leftApp = filteredApps[leftIndex];
+                        final rightApp = rightIndex < filteredApps.length
+                            ? filteredApps[rightIndex]
+                            : null;
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(
-                              Icons.search_off_rounded,
-                              size: 40,
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              'No apps match your filter.',
-                              style: TextStyle(
-                                color: colorScheme.onSurfaceVariant,
-                                fontSize: 13,
+                            Expanded(
+                              child: _buildAppCard(
+                                context,
+                                leftApp,
+                                activeServer,
+                                notifier,
+                                colorScheme,
+                                activeJobs[leftApp.name],
                               ),
                             ),
-                            const SizedBox(height: 10),
-                            TextButton(
-                              onPressed: () {
-                                _searchController.clear();
-                                setState(() {
-                                  _searchQuery = '';
-                                  _filterMode = AppFilterMode.all;
-                                });
-                              },
-                              child: const Text('Clear filters'),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: rightApp != null
+                                  ? _buildAppCard(
+                                      context,
+                                      rightApp,
+                                      activeServer,
+                                      notifier,
+                                      colorScheme,
+                                      activeJobs[rightApp.name],
+                                    )
+                                  : const SizedBox.shrink(),
                             ),
                           ],
-                        ),
-                      )
-                    : (isLandscape
-                        ? UniformTwoColumnGrid(
-                            padding: listPadding,
-                            itemCount: filteredApps.length,
-                            crossAxisSpacing: 12,
-                            mainAxisSpacing: 12,
-                            itemBuilder: (context, index) {
-                              final app = filteredApps[index];
-                              return _buildAppCard(
-                                context,
-                                app,
-                                activeServer,
-                                notifier,
-                                colorScheme,
-                                activeJobs[app.name],
-                              );
-                            },
-                          )
-                        : ListView.separated(
-                            padding: listPadding,
-                            itemCount: filteredApps.length,
-                            separatorBuilder: (_, __) => const SizedBox(height: 12),
-                            itemBuilder: (context, index) {
-                              final app = filteredApps[index];
-                              return _buildAppCard(
-                                context,
-                                app,
-                                activeServer,
-                                notifier,
-                                colorScheme,
-                                activeJobs[app.name],
-                              );
-                            },
-                          )),
-              ),
-            ],
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
           );
         },
       ),

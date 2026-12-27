@@ -4,10 +4,10 @@
 
 # NAS Dash
 
-[![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat&logo=android&logoColor=white)](https://developer.android.com) [![Framework](https://img.shields.io/badge/Framework-Flutter%203.47.6-02569B?style=flat&logo=flutter&logoColor=white)](https://flutter.dev) [![Release](https://img.shields.io/badge/Release-v1.1.1-blue?style=flat)](https://github.com/mina-android/NAS-Dash/releases) [![Backend](https://img.shields.io/badge/Backend-TrueNAS%20SCALE-0095D5?style=flat&logo=truenas&logoColor=white)](https://www.truenas.com) [![License](https://img.shields.io/badge/License-GPL--3.0-black?style=flat)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=flat&logo=android&logoColor=white)](https://developer.android.com) [![Framework](https://img.shields.io/badge/Framework-Flutter%203.50.3-02569B?style=flat&logo=flutter&logoColor=white)](https://flutter.dev) [![Release](https://img.shields.io/badge/Release-v1.2.0-blue?style=flat)](https://github.com/mina-android/NAS-Dash/releases) [![Backend](https://img.shields.io/badge/Backend-TrueNAS%20SCALE%2025.10.8-0095D5?style=flat&logo=truenas&logoColor=white)](https://www.truenas.com) [![License](https://img.shields.io/badge/License-GPL--3.0-black?style=flat)](LICENSE)
 
 <p align="center">
-  A native Android dashboard and management client for TrueNAS SCALE servers, providing real-time hardware telemetry, read-only ZFS storage inspection, containerized application lifecycle controls, Wake-on-LAN recovery, and encrypted remote routing.
+  A native Android dashboard and management client for TrueNAS SCALE servers, providing real-time WSS telemetry, read-only ZFS storage inspection, containerized application lifecycle controls, Wake-on-LAN recovery, Landscape Kiosk / OLED AOD mode, and TOFU certificate-pinned remote routing.
 </p>
 
 </div>
@@ -24,20 +24,22 @@
 
 ### Core Capabilities
 
-- **Real-Time Telemetry & Hardware Monitoring**: Streams live CPU utilization, per-core temperatures, ZFS ARC and physical memory breakdowns, network interface RX/TX throughput, active system alerts with server-side dismissal/restoration, background jobs, and OS boot pool wear over `wss://` JSON-RPC 2.0 and `https://` REST v2.0 endpoints.
-- **Landscape Lock & Always-On Display (AOD) Mode**: Locks orientation to landscape with `FLAG_KEEP_SCREEN_ON` wake-lock, `SystemUiMode.immersiveSticky`, a top-bar telemetry cluster (active `LAN`/`VPN` route, Android battery percentage, and clock), a full-height frosted side navigation rail, and 2-column masonry/grid layouts. After 30 seconds of inactivity on the Landscape Dashboard, it transitions to a true-black (`#000000`) OLED AOD view that dims screen brightness by 10% (90% of current brightness, `0.02` floor) and shifts pixels every 60 seconds.
-- **Dynamic Server Status & Wake-on-LAN (WoL)**: Gates the main shell on live server reachability, rendering dedicated screens for **Server is Off** (after in-app shutdown), **Server is Restarting** (3-minute wall-clock countdown with auto-reconnect), and **Server Offline or Disconnected** (on unreachable cold start). Sends 102-byte UDP magic packets using auto-discovered (`/api/v2.0/interface`) or manually configured NIC MAC addresses, polling every 5 seconds for up to 3 minutes until online, alongside a 30-minute periodic LAN-first/VPN-fallback health check.
-- **Customizable Dashboard Widgets**: Provides 12 modular dashboard cards with persistent visibility, ordering, compact/expanded sizing, and single-line collapse states stored in `SharedPreferences`.
-- **ZFS Storage & Dataset Inspector**: Read-only inspection of ZFS pools, VDEV mirror and RAIDZ topologies, dataset compression ratios, mount points, and physical disk S.M.A.R.T. temperatures.
-- **Containerized App Management**: Lists TrueNAS SCALE catalog applications with search and status filter chips (`All`, `Running`, `Stopped`, `Updates`), version upgrade differentials enriched via `/api/v2.0/app/upgrade_summary`, Start/Stop/Upgrade actions, batch **Upgrade All** execution with live `/api/v2.0/core/get_jobs` progress polling, and Web UI portal launching.
-- **Dual-Endpoint Network Routing**: Probes the primary LAN host first and falls back to a secondary VPN overlay host (NetBird, Tailscale, WireGuard), rewriting app portal URLs to match the active route.
-- **Biometric Guards & Host Controls**: Requires `LocalAuthentication` biometric or device PIN verification for host Reboot and Shutdown actions (including TrueNAS SCALE 25.04+ audit reason payloads), alongside SMB share toggles, username-resolved filesystem ACL inspection, host power history, and user account inspection.
+- **Single Multiplexed WSS JSON-RPC 2.0 Transport**: Streams real-time CPU load (with `1m/5m/15m` load averages and per-core load chips), per-core thermals, ZFS ARC (hit % computed from live hit/miss counters, plus **ARC Free**) and physical memory breakdowns, network interface RX/TX throughput, disk I/O, active alerts, and background jobs over a single encrypted `wss://<host>/api/current` WebSocket (`TruenasRpcClient`), seeded once on connect by a single batched 60s `reporting.netdata_get_data` call. Replaces deprecated REST `/api/v2.0/*` polling to eliminate TrueNAS SCALE `25.10.8` `RESTAPIUsage` warnings and cut steady-state traffic by ~97%.
+- **Live Sparklines & Health Summary**: Renders smooth `fl_chart` cubic spline sparklines (20-sample rolling buffers) for CPU load, RAM usage, and dual-line network RX/TX throughput. Includes a live AppBar health status dot (`Healthy` / `Warning` / `Critical`) opening a `HealthSummarySheet`, distinct **CPU Load** and **CPU Thermals** cards, a **UPS Power Monitor** card (when configured), and interactive dashboard drill-downs to Storage, Apps, and Settings.
+- **Landscape Lock & Customizable Always-On Display (AOD)**: Locks orientation to landscape with `FLAG_KEEP_SCREEN_ON` wake-lock, `SystemUiMode.immersiveSticky`, a live top-bar telemetry cluster (active `LAN`/`VPN` route, phone battery percentage, and clock), a full-height frosted `LandscapeSideNavBar`, and 2-column masonry/grid layouts. After a configurable inactivity timeout (`15s` / `30s` / `60s` / `300s`), it transitions to a true-black (`#000000`) OLED desk display with 60-second burn-in pixel shifting, configurable dim factor, night tint (`Neutral` / `Amber` / `Red`), and selectable metric tiles.
+- **Dynamic Server Status & Wake-on-LAN (WoL)**: Gates the shell on live server reachability, displaying dedicated views for **Server is Off**, **Server is Restarting** (3-minute wall-clock countdown with auto-reconnect), and **Server Offline or Disconnected**. Sends 102-byte UDP magic packets using auto-discovered (`interface.query`) or configured MAC addresses with VPN/subnet warnings, polling every 5 seconds for up to 3 minutes until online.
+- **Customizable Collapsible Dashboard**: Provides 12 modular dashboard cards (automatically hiding unconfigured phantom cards like GPU/UPS) with drag-to-reorder, **Expand All / Collapse All**, **Compact / Full** size toggles, persistent single-line collapse states (`AnimatedCrossFade`), and clickable inline alert actions.
+- **Read-Only ZFS Storage & Dataset Inspector**: Strictly read-only inspection of multi-vdev pools (`PoolDetailSheet` with scrub history, fragmentation, and accurate multi-vdev usable capacity), physical disks (`DiskDetailSheet` with search and sort by name/temp/size), hierarchical collapsible/searchable datasets (`DatasetDetailSheet` with compression, quota, recordsize, encryption badge, and snapshot counts), and OS boot pool wear (`BootPoolSheet`).
+- **Containerized App Management**: Lists TrueNAS SCALE catalog apps in a scrollable `CustomScrollView` with search and status filters (`All`, `Running`, `Stopped`, `Updates`), **Start / Stop / Restart / Upgrade** actions with confirmation dialogs, batch **Upgrade All**, live `core.get_jobs` progress streaming, and a full **`AppDetailSheet`** featuring lazy-loaded upgrade changelogs (`app.upgrade_summary`), exposed ports, **Open Portal**, and **Copy Portal URL**.
+- **Dual-Endpoint Routing & Quick Switcher**: Probes the primary LAN host first and falls back to a secondary VPN overlay host (NetBird, Tailscale, WireGuard), rewriting `0.0.0.0` / `localhost` / blank app portal hosts on both LAN and VPN routes. Includes a quick AppBar server switcher when 2+ profiles are saved.
+- **Biometric Security & Host Controls**: Guards host Reboot and Shutdown behind fail-closed `local_auth` biometric / device PIN authentication with an explicit typed **`REBOOT` / `SHUTDOWN`** confirmation fallback when no biometric or PIN is enrolled, alongside a read-only **System Services** sheet, SMB share toggles with username-resolved ACL inspection, host power history, active jobs monitor, and user account inspection.
 
-### Architecture & Data Handling
+### Architecture, Security & Language
 
-- **Local-First Credential Storage**: Server profiles, API keys, and credentials remain on the Android device inside `flutter_secure_storage` (`encryptedSharedPreferences: true`, `resetOnError: true`), while UI layout preferences use `SharedPreferences`.
-- **Encrypted TLS Transport & Storage Guardrails**: Enforces `https://` and `wss://` with self-signed certificate pinning (`badCertificateCallback`) so TrueNAS SCALE 25.04+ API keys are never transmitted over plaintext HTTP. Destructive pool, VDEV, dataset, and manual snapshot operations are intentionally excluded from the UI.
-- **Zero Outbound Telemetry**: No analytics, crash reporters, or third-party tracking SDKs are included. Network traffic is strictly limited to configured TrueNAS hosts and optional app icon lookups.
+- **Per-Profile TOFU TLS Pinning**: Enforces `https://` and `wss://` (`android:usesCleartextTraffic="false"`, rejecting plaintext `http://` / `ws://` URLs) with host-scoped SHA-256 certificate fingerprint pinning (`TruenasTlsFactory`, zero global `HttpOverrides`). Pin mismatches halt reconnects and let the user explicitly inspect and trust updated fingerprints.
+- **Local-First Encrypted Storage**: Server profiles and API keys remain on-device inside `flutter_secure_storage 11.2.0` (`resetOnError: true`, `migrateOnAlgorithmChange: true`), while UI preferences use `SharedPreferences`.
+- **Battery & Background Efficiency**: Automatically pauses the WebSocket, telemetry timers, and 15-second battery polling when backgrounded or in portrait, and runs battery-aware 15-minute `WorkManager` alert and pool capacity warning checks (`requiresBatteryNotLow: true`).
+- **English-Only & Zero Telemetry**: Intentionally English-only (no localization overhead) with zero analytics, crash reporters, or third-party tracking SDKs.
 
 ---
 
@@ -47,10 +49,10 @@ Official release packages are published under the [GitHub Releases](https://gith
 
 | Platform | Architecture | Package Type | Download Link | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **Android** | arm64-v8a | `.apk` | [Download (v1.1.1)](https://github.com/mina-android/NAS-Dash/releases/latest) | Modern 64-bit devices (recommended) |
-| **Android** | armeabi-v7a | `.apk` | [Download (v1.1.1)](https://github.com/mina-android/NAS-Dash/releases/latest) | Legacy 32-bit devices |
-| **Android** | x86_64 | `.apk` | [Download (v1.1.1)](https://github.com/mina-android/NAS-Dash/releases/latest) | Android emulators and x86 tablets |
-| **Android** | Universal | `.apk` | [Download (v1.1.1)](https://github.com/mina-android/NAS-Dash/releases/latest) | Combined installer supporting all architectures |
+| **Android** | arm64-v8a | `.apk` | [Download (v1.2.0)](https://github.com/mina-android/NAS-Dash/releases/latest) | Modern 64-bit devices (recommended) |
+| **Android** | armeabi-v7a | `.apk` | [Download (v1.2.0)](https://github.com/mina-android/NAS-Dash/releases/latest) | Legacy 32-bit devices |
+| **Android** | x86_64 | `.apk` | [Download (v1.2.0)](https://github.com/mina-android/NAS-Dash/releases/latest) | Android emulators and x86 tablets |
+| **Android** | Universal | `.apk` | [Download (v1.2.0)](https://github.com/mina-android/NAS-Dash/releases/latest) | Combined installer supporting all architectures |
 
 ---
 
@@ -60,10 +62,11 @@ Official release packages are published under the [GitHub Releases](https://gith
 
 Ensure your development environment has the following software installed:
 
-- **Flutter SDK**: `3.47.6` (pinned)
-- **Dart SDK**: `3.13.5` (bundled with Flutter `3.47.6`)
-- **Android SDK**: API level `36` (`minSdk 26`, `targetSdk 36`)
-- **Java Development Kit**: JDK `21` LTS
+- **Flutter SDK**: `3.50.3` (stable)
+- **Dart SDK**: `3.14.3` (bundled with Flutter `3.50.3`, `sdk: '>=3.12.0 <4.0.0'`)
+- **Android Toolchain**: Gradle `9.3.1`, AGP `9.1.1`, Kotlin `2.4.0`
+- **Android SDK**: `compileSdk 37`, `targetSdk 36`, `minSdk 26`
+- **Java Development Kit**: JDK `17`
 - **Git**: `2.30+`
 
 ### 2. Repository Setup
@@ -88,13 +91,18 @@ flutter pub get
 
 ### 4. Build Compilation
 
+Release builds require `android/key.properties` with keystore credentials. For local unsigned/debug-signed testing, pass `-Pallow-debug-signing`:
+
 ```bash
-# Compile universal and split-per-ABI release APKs
+# Compile universal and split-per-ABI release APKs (with android/key.properties)
 flutter build apk --release
 flutter build apk --split-per-abi
+
+# Local release test build without keystore
+flutter build apk --release -Pallow-debug-signing
 ```
 
-Compiled binaries will be generated inside `build/app/outputs/flutter-apk/`.
+Compiled binaries are generated inside `build/app/outputs/flutter-apk/`.
 
 ### 5. Running the Application Locally
 

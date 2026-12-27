@@ -1,6 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/widgets/app_modal_sheet.dart';
 import '../../../../core/widgets/glass_card.dart';
+import '../../../../core/widgets/state_views.dart';
 
 class UsersSheet extends StatefulWidget {
   final List<Map<String, dynamic>> users;
@@ -16,102 +18,68 @@ class _UsersSheetState extends State<UsersSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final colorScheme = Theme.of(context).colorScheme;
 
     final displayedUsers = widget.users.where((u) {
       if (_showSystemUsers) return true;
       final builtin = u['builtin'] as bool? ?? false;
       final uid = (u['uid'] as num?)?.toInt() ?? 0;
       return !builtin && uid >= 1000;
-    }).toList();
+    }).toList(growable: false);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.scaffoldBackgroundColor,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.of(context).viewInsets.bottom + 24),
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.75,
-      ),
+    return AppModalSheet(
+      title: 'User Accounts',
+      subtitle: 'Showing ${displayedUsers.length} account(s)',
+      icon: Icons.manage_accounts_outlined,
+      contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                color: colorScheme.outlineVariant.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Icon(Icons.manage_accounts_rounded, color: colorScheme.primary, size: 22),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Created User Accounts',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: colorScheme.onSurface,
-                    ),
+              Expanded(
+                child: Text(
+                  'Include built-in & system accounts',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colorScheme.onSurfaceVariant,
                   ),
-                ],
+                ),
               ),
-              IconButton(
-                icon: const Icon(Icons.close, size: 20),
-                onPressed: () => Navigator.pop(context),
+              const SizedBox(width: 8),
+              Switch(
+                value: _showSystemUsers,
+                onChanged: (val) => setState(() => _showSystemUsers = val),
               ),
             ],
           ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Showing ${displayedUsers.length} user account(s)',
-                style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
-              ),
-              Row(
-                children: [
-                  Text('System accounts', style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant)),
-                  const SizedBox(width: 4),
-                  Switch(
-                    value: _showSystemUsers,
-                    onChanged: (val) => setState(() => _showSystemUsers = val),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const Divider(),
-          const SizedBox(height: 6),
-          Expanded(
+          const SizedBox(height: 8),
+          Flexible(
             child: displayedUsers.isEmpty
-                ? Center(
-                    child: Text(
-                      'No non-system created users found.',
-                      style: TextStyle(color: colorScheme.onSurfaceVariant),
-                    ),
+                ? AppEmptyState(
+                    icon: Icons.person_off_outlined,
+                    title: 'No matching users',
+                    subtitle: _showSystemUsers
+                        ? 'No user accounts were returned by TrueNAS.'
+                        : 'No non-system created users found. Toggle system accounts to view built-in entries.',
+                    actionLabel: _showSystemUsers ? null : 'Show system accounts',
+                    onAction: _showSystemUsers
+                        ? null
+                        : () => setState(() => _showSystemUsers = true),
+                    padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
                   )
                 : ListView.separated(
+                    shrinkWrap: true,
                     itemCount: displayedUsers.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
                       final u = displayedUsers[index];
-                      final username = u['username'] as String? ?? 'user';
-                      final fullName = u['full_name'] as String? ?? '';
-                      final uid = u['uid']?.toString() ?? '1000';
+                      final username = u['username']?.toString() ?? 'user';
+                      final fullName = u['full_name']?.toString() ?? '';
+                      final uid = u['uid']?.toString() ?? '—';
                       final sudo = u['sudo'] as bool? ?? false;
                       final locked = u['locked'] as bool? ?? false;
-                      final shell = u['shell'] as String? ?? '/bin/sh';
+                      final shell = u['shell']?.toString() ?? '/bin/sh';
                       final builtin = u['builtin'] as bool? ?? false;
 
                       return GlassCard(
@@ -121,20 +89,17 @@ class _UsersSheetState extends State<UsersSheet> {
                             Container(
                               padding: const EdgeInsets.all(8),
                               decoration: BoxDecoration(
-                                color: (locked
-                                        ? AppColors.critical
-                                        : (sudo ? AppColors.warning : colorScheme.primary))
-                                    .withValues(alpha: 0.15),
+                                color: colorScheme.surfaceContainerHighest,
                                 shape: BoxShape.circle,
                               ),
                               child: Icon(
                                 locked
                                     ? Icons.lock_person_outlined
-                                    : (sudo ? Icons.admin_panel_settings_outlined : Icons.person_outline),
+                                    : (sudo
+                                        ? Icons.admin_panel_settings_outlined
+                                        : Icons.person_outline),
                                 size: 20,
-                                color: locked
-                                    ? AppColors.critical
-                                    : (sudo ? AppColors.warning : colorScheme.primary),
+                                color: colorScheme.onSurfaceVariant,
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -142,7 +107,10 @@ class _UsersSheetState extends State<UsersSheet> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Row(
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
                                     children: [
                                       Text(
                                         username,
@@ -152,65 +120,23 @@ class _UsersSheetState extends State<UsersSheet> {
                                           color: colorScheme.onSurface,
                                         ),
                                       ),
-                                      const SizedBox(width: 6),
                                       if (sudo)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.warning.withValues(alpha: 0.15),
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: const Text(
-                                            'SUDO',
-                                            style: TextStyle(
-                                              fontSize: 9,
-                                              fontWeight: FontWeight.bold,
-                                              color: AppColors.warning,
-                                            ),
-                                          ),
-                                        ),
-                                      if (builtin) ...[
-                                        const SizedBox(width: 4),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                          decoration: BoxDecoration(
-                                            color: colorScheme.surfaceContainerHighest,
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: Text(
-                                            'BUILTIN',
-                                            style: TextStyle(
-                                              fontSize: 9,
-                                              fontWeight: FontWeight.bold,
-                                              color: colorScheme.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                      if (locked) ...[
-                                        const SizedBox(width: 4),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.critical.withValues(alpha: 0.15),
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: const Text(
-                                            'LOCKED',
-                                            style: TextStyle(
-                                              fontSize: 9,
-                                              fontWeight: FontWeight.bold,
-                                              color: AppColors.critical,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                        _badge('SUDO', AppColors.warning),
+                                      if (builtin)
+                                        _badge('BUILTIN', colorScheme.onSurfaceVariant),
+                                      if (locked)
+                                        _badge('LOCKED', AppColors.critical),
                                     ],
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
                                     '${fullName.isNotEmpty ? "$fullName • " : ""}UID: $uid • Shell: $shell',
-                                    style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
                                   ),
                                 ],
                               ),
@@ -222,6 +148,24 @@ class _UsersSheetState extends State<UsersSheet> {
                   ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _badge(String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 9,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
       ),
     );
   }
